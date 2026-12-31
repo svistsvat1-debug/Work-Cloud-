@@ -11,3 +11,6 @@ data/
 *.sqlite
 knowledge/inbox/*
 !knowledge/inbox/.gitkeep
+knowledge/auto/*
+!knowledge/auto/.gitkeep
+knowledge/journal/

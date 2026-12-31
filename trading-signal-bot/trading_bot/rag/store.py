@@ -17,13 +17,18 @@ class Chunk:
 
 
 class KnowledgeBase:
-    """Local BM25 knowledge store. No paid embedding API required."""
+    """Hybrid RAG: BM25 keyword search plus local TF-IDF vectors."""
 
-    def __init__(self, knowledge_dir: Path) -> None:
+    def __init__(self, knowledge_dir: Path, vector_db: Path | None = None) -> None:
         self.knowledge_dir = knowledge_dir
         self.chunks: list[Chunk] = []
         self.doc_freq: Counter[str] = Counter()
         self.avg_len = 1.0
+        self.vectors = None
+        if vector_db is not None:
+            from trading_bot.rag.vectors import LocalVectorIndex
+
+            self.vectors = LocalVectorIndex(vector_db)
 
     def load(self) -> int:
         self.chunks = []
@@ -34,15 +39,22 @@ class KnowledgeBase:
                 if path.is_file() and path.suffix.lower() in {".md", ".txt"}
             ]
         )
+        seen_text: set[str] = set()
         for path in files:
             text = path.read_text(encoding="utf-8", errors="ignore")
             rel = str(path.relative_to(self.knowledge_dir))
             for piece in chunk_text(text):
+                key = piece[:160]
+                if key in seen_text:
+                    continue
+                seen_text.add(key)
                 tokens = tokenize(piece)
                 if len(tokens) < 8:
                     continue
                 self.chunks.append(Chunk(doc_id=rel, text=piece, tokens=tokens))
         self._rebuild_stats()
+        if self.vectors is not None:
+            self.vectors.rebuild(self.chunks)
         return len(self.chunks)
 
     def ingest_file(self, path: Path) -> int:
@@ -58,16 +70,32 @@ class KnowledgeBase:
         q_tokens = tokenize(query)
         if not q_tokens or not self.chunks:
             return []
-        scored: list[tuple[float, Chunk]] = []
+        bm25_scores: dict[str, float] = {}
         n_docs = len(self.chunks)
         for chunk in self.chunks:
             score = bm25(q_tokens, chunk.tokens, self.doc_freq, n_docs, self.avg_len)
             if score > 0:
-                scored.append((score, chunk))
-        scored.sort(key=lambda item: item[0], reverse=True)
+                bm25_scores[chunk.text] = score
+        vector_scores: dict[str, float] = {}
+        if self.vectors is not None:
+            for score, text in self.vectors.search(query, k=max(k * 3, 8)):
+                # text is "[doc] body"
+                body = text.split("] ", 1)[-1]
+                vector_scores[body] = score
+        combined: dict[str, float] = {}
+        max_bm25 = max(bm25_scores.values(), default=1.0) or 1.0
+        for text, score in bm25_scores.items():
+            combined[text] = 0.6 * (score / max_bm25)
+        for text, score in vector_scores.items():
+            combined[text] = combined.get(text, 0.0) + 0.4 * score
+        ranked = sorted(combined.items(), key=lambda item: item[1], reverse=True)
         results: list[str] = []
         seen: set[str] = set()
-        for _, chunk in scored:
+        by_text = {chunk.text: chunk for chunk in self.chunks}
+        for text, _ in ranked:
+            chunk = by_text.get(text)
+            if chunk is None:
+                continue
             key = chunk.text[:80]
             if key in seen:
                 continue

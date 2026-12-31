@@ -31,6 +31,17 @@ class SignalPipeline:
 
     async def generate(self, chat_id: int | None = None) -> Signal:
         series = await self.quotes.snapshot()
+        if self.quotes.active_source == "synthetic":
+            signal = signal_from_rules(
+                [],
+                [],
+                reason="",
+            )
+            signal.skip = True
+            signal.skip_reason = "Живі котирування недоступні, сигнал на синтетичних даних не видається."
+            signal.rationale = [signal.skip_reason]
+            self.journal.log_signal(signal, chat_id=chat_id)
+            return signal
         weights = self.journal.pattern_weights()
         candidates = rank_candidates(
             series,

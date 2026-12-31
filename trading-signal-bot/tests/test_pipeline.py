@@ -23,7 +23,7 @@ async def test_pipeline_generates_signal_without_gemini(tmp_path: Path) -> None:
     )
     settings.ensure_dirs()
     quotes = QuoteService(settings)
-    knowledge = KnowledgeBase(settings.knowledge_dir)
+    knowledge = KnowledgeBase(settings.knowledge_dir, vector_db=tmp_path / "vectors.db")
     knowledge.load()
     journal = SignalJournal(settings.db_path)
     pipeline = SignalPipeline(settings, quotes, knowledge, journal, GeminiClient("", "gemini-3.5-flash-lite"))
@@ -31,7 +31,5 @@ async def test_pipeline_generates_signal_without_gemini(tmp_path: Path) -> None:
     signal = await pipeline.generate()
     assert signal.engine == "rules"
     assert journal.history(1)
-    if not signal.skip:
-        assert signal.symbol
-        assert signal.direction in {"CALL", "PUT"}
-        assert signal.telegram_html().startswith("<b>Торговий сигнал</b>")
+    assert signal.skip is True
+    assert "синтетичних" in signal.skip_reason

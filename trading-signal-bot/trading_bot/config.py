@@ -37,6 +37,10 @@ class Settings(BaseSettings):
         return self.data_dir / "signals.db"
 
     @property
+    def vector_db_path(self) -> Path:
+        return self.data_dir / "vectors.db"
+
+    @property
     def admin_id_set(self) -> set[int]:
         ids: set[int] = set()
         for part in self.admin_ids.split(","):

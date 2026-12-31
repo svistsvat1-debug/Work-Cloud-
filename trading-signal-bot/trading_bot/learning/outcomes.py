@@ -31,6 +31,7 @@ async def settle_due_signals(journal: SignalJournal, quotes: QuoteService) -> li
             {
                 "id": int(row["id"]),
                 "symbol": symbol,
+                "direction": direction,
                 "status": status,
                 "entry": float(entry),
                 "exit": float(series.last_price),

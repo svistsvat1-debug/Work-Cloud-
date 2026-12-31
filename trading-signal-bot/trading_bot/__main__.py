@@ -5,13 +5,15 @@ import asyncio
 import logging
 import sys
 
+from trading_bot.backtest import backtest_universe
 from trading_bot.config import get_settings
 from trading_bot.learning.journal import SignalJournal
 from trading_bot.learning.outcomes import settle_due_signals
+from trading_bot.learning.review import weekly_review
 from trading_bot.llm.gemini import GeminiClient
 from trading_bot.pipeline import SignalPipeline
 from trading_bot.quotes.service import QuoteService
-from trading_bot.rag.ingest import ingest_inbox
+from trading_bot.rag.ingest import ingest_all
 from trading_bot.rag.store import KnowledgeBase
 
 
@@ -22,7 +24,7 @@ def build_runtime():
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     quotes = QuoteService(settings)
-    knowledge = KnowledgeBase(settings.knowledge_dir)
+    knowledge = KnowledgeBase(settings.knowledge_dir, vector_db=settings.vector_db_path)
     knowledge.load()
     journal = SignalJournal(settings.db_path)
     gemini = GeminiClient(settings.gemini_api_key, settings.gemini_model)
@@ -52,8 +54,30 @@ async def cmd_bot() -> int:
 
 async def cmd_ingest() -> int:
     _, _, knowledge, _, _ = build_runtime()
-    count = ingest_inbox(knowledge)
+    count = await ingest_all(knowledge)
     print(f"knowledge chunks: {count}")
+    return 0
+
+
+async def cmd_backtest() -> int:
+    _, quotes, _, _, _ = build_runtime()
+    await quotes.start()
+    try:
+        series = await quotes.snapshot()
+        report = backtest_universe(series, min_score=55.0)
+        print(f"winrate={report['winrate']}% wins={report['wins']} losses={report['losses']}")
+        for row in report["pairs"]:
+            print(
+                f"{row['symbol']}: trades={row['trades']} winrate={row['winrate']}% skips={row['skips']}"
+            )
+        return 0
+    finally:
+        await quotes.stop()
+
+
+async def cmd_review() -> int:
+    _, _, knowledge, journal, _ = build_runtime()
+    print(weekly_review(journal, knowledge))
     return 0
 
 
@@ -72,13 +96,15 @@ async def cmd_settle() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="AI trading signal bot")
-    parser.add_argument("command", choices=["bot", "signal", "ingest", "settle"])
+    parser.add_argument("command", choices=["bot", "signal", "ingest", "settle", "backtest", "review"])
     args = parser.parse_args(argv)
     commands = {
         "bot": cmd_bot,
         "signal": cmd_signal,
         "ingest": cmd_ingest,
         "settle": cmd_settle,
+        "backtest": cmd_backtest,
+        "review": cmd_review,
     }
     return asyncio.run(commands[args.command]())
 

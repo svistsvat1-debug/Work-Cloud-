@@ -8,6 +8,7 @@ import httpx
 from trading_bot.config import Settings
 from trading_bot.models import PairSeries
 from trading_bot.quotes.coinbase import fetch_coinbase_candles
+from trading_bot.quotes.persist import CandleArchive
 from trading_bot.quotes.pocket_option import PocketOptionQuotes
 from trading_bot.quotes.store import CandleStore
 from trading_bot.quotes.synthetic import generate_series, generate_universe
@@ -21,6 +22,7 @@ class QuoteService:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.store = CandleStore(maxlen=max(settings.candle_limit, 500))
+        self.archive = CandleArchive(settings.data_dir / "candles.db")
         self._http: httpx.AsyncClient | None = None
         self._po: PocketOptionQuotes | None = None
         self._task: asyncio.Task[None] | None = None
@@ -29,6 +31,7 @@ class QuoteService:
 
     async def start(self) -> None:
         self._http = httpx.AsyncClient(follow_redirects=True)
+        await self._restore_archive()
         await self.refresh()
         self._task = asyncio.create_task(self._loop())
 
@@ -106,9 +109,9 @@ class QuoteService:
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Coinbase candles failed for %s: %s", symbol, exc)
             if len(candles) >= 80:
-                await self.store.upsert(
-                    PairSeries(symbol=symbol, source="yahoo" if not meta.get("coinbase") or candles else "public", candles_1m=candles)
-                )
+                series = PairSeries(symbol=symbol, source="public", candles_1m=candles)
+                await self.store.upsert(series)
+                self.archive.save_series(series, keep=max(self.settings.candle_limit, 1000))
                 loaded += 1
         if loaded:
             self.active_source = "public"
@@ -128,14 +131,18 @@ class QuoteService:
             loaded = 0
             for asset in POCKET_PAIRS:
                 candles = await self._po.get_candles(asset, period=60)
+                if len(candles) < 80:
+                    cached = self.archive.load_series(asset, self.settings.candle_limit)
+                    if cached and len(cached.candles_1m) >= 80:
+                        candles = cached.candles_1m
                 if len(candles) >= 80:
-                    await self.store.upsert(
-                        PairSeries(
-                            symbol=asset,
-                            source="pocket_option",
-                            candles_1m=candles[-self.settings.candle_limit :],
-                        )
+                    series = PairSeries(
+                        symbol=asset,
+                        source="pocket_option",
+                        candles_1m=candles[-self.settings.candle_limit :],
                     )
+                    await self.store.upsert(series)
+                    self.archive.save_series(series, keep=max(self.settings.candle_limit, 1000))
                     loaded += 1
             if loaded:
                 self.active_source = "pocket_option"
@@ -151,6 +158,17 @@ class QuoteService:
                 await self._po.close()
                 self._po = None
             return False
+
+
+    async def _restore_archive(self) -> None:
+        restored = 0
+        for symbol in list(PUBLIC_PAIRS) + POCKET_PAIRS:
+            series = self.archive.load_series(symbol, self.settings.candle_limit)
+            if series and len(series.candles_1m) >= 80:
+                await self.store.upsert(series)
+                restored += 1
+        if restored:
+            logger.info("Restored %s pairs from candle archive", restored)
 
 
 def synthetic_pair(symbol: str = "EURUSD", count: int = 500) -> PairSeries:

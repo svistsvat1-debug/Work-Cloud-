@@ -2,12 +2,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from trading_bot.rag.sources import update_from_sources
 from trading_bot.rag.store import KnowledgeBase
 
 
 def ingest_inbox(knowledge: KnowledgeBase) -> int:
     inbox = knowledge.knowledge_dir / "inbox"
     inbox.mkdir(parents=True, exist_ok=True)
+    return knowledge.load()
+
+
+async def ingest_all(knowledge: KnowledgeBase) -> int:
+    sources = knowledge.knowledge_dir / "sources.json"
+    await update_from_sources(knowledge.knowledge_dir, sources)
     return knowledge.load()
 
 

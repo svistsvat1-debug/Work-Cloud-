@@ -48,6 +48,7 @@ class PocketOptionQuotes:
         self._closed = False
 
     async def connect(self) -> None:
+        self._closed = False
         urls = DEMO_URLS if self.demo or _ssid_is_demo(self.ssid) else REAL_URLS
         last_error: Exception | None = None
         ssl_context = ssl.create_default_context()

@@ -10,11 +10,13 @@ from aiogram.types import KeyboardButton, Message, ReplyKeyboardMarkup
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from trading_bot.config import Settings
+from trading_bot.backtest import backtest_universe
 from trading_bot.learning.journal import SignalJournal
 from trading_bot.learning.outcomes import settle_due_signals
+from trading_bot.learning.review import weekly_review, write_outcome_note
 from trading_bot.pipeline import SignalPipeline
 from trading_bot.quotes.service import QuoteService
-from trading_bot.rag.ingest import add_note, ingest_inbox
+from trading_bot.rag.ingest import add_note, ingest_all
 from trading_bot.rag.store import KnowledgeBase
 
 logger = logging.getLogger(__name__)
@@ -54,10 +56,15 @@ class BotApp:
     async def start_jobs(self, bot: Bot) -> None:
         self.scheduler.add_job(self._settle_job, "interval", minutes=1, args=[bot], id="settle")
         self.scheduler.add_job(self._ingest_job, "cron", hour=6, minute=10, id="ingest")
+        self.scheduler.add_job(self._review_job, "cron", day_of_week="sun", hour=7, minute=0, id="review")
         self.scheduler.start()
 
     async def _settle_job(self, bot: Bot) -> None:
         settled = await settle_due_signals(self.journal, self.quotes)
+        if settled:
+            for item in settled:
+                write_outcome_note(self.knowledge.knowledge_dir, item)
+            self.knowledge.load()
         for item in settled:
             chat_id = item.get("chat_id")
             if not chat_id:
@@ -75,8 +82,12 @@ class BotApp:
                 logger.warning("Failed to send settlement to %s: %s", chat_id, exc)
 
     async def _ingest_job(self) -> None:
-        count = ingest_inbox(self.knowledge)
+        count = await ingest_all(self.knowledge)
         logger.info("Daily knowledge reload: %s chunks", count)
+
+    async def _review_job(self) -> None:
+        text = weekly_review(self.journal, self.knowledge)
+        logger.info("Weekly review:\n%s", text)
 
 
 @router.message(CommandStart())
@@ -139,6 +150,7 @@ async def cmd_status(message: Message, app: BotApp) -> None:
         f"Джерело котирувань: {app.quotes.active_source}\n"
         f"Пар у пам'яті: {len(series)}\n"
         f"Фрагментів знань: {len(app.knowledge.chunks)}\n"
+        f"Остання помилка котирувань: {app.quotes.last_error or 'немає'}\n"
         f"Gemini: {'увімкнено' if app.pipeline.gemini.enabled else 'вимкнено, працюють правила'}"
     )
 
@@ -148,7 +160,7 @@ async def cmd_ingest(message: Message, app: BotApp) -> None:
     if not _is_admin(app.settings, message):
         await message.answer("Команда лише для адміністратора.")
         return
-    count = ingest_inbox(app.knowledge)
+    count = await ingest_all(app.knowledge)
     await message.answer(f"Базу знань оновлено. Фрагментів: {count}.")
 
 
@@ -164,6 +176,31 @@ async def cmd_learn(message: Message, app: BotApp) -> None:
     add_note(app.knowledge.knowledge_dir, "admin_note", text[1])
     count = app.knowledge.load()
     await message.answer(f"Матеріал додано. Фрагментів у базі: {count}.")
+
+
+@router.message(Command("backtest"))
+async def cmd_backtest(message: Message, app: BotApp) -> None:
+    if not _is_admin(app.settings, message):
+        await message.answer("Команда лише для адміністратора.")
+        return
+    series = await app.quotes.snapshot()
+    report = backtest_universe(series, min_score=app.settings.min_candidate_score)
+    await message.answer(
+        f"Бектест: winrate {report['winrate']}% · плюс {report['wins']} · мінус {report['losses']}"
+    )
+
+
+@router.message(Command("review"))
+async def cmd_review(message: Message, app: BotApp) -> None:
+    if not _is_admin(app.settings, message):
+        await message.answer("Команда лише для адміністратора.")
+        return
+    await message.answer(weekly_review(app.journal, app.knowledge))
+
+
+@router.message(Command("knowledge"))
+async def cmd_knowledge(message: Message, app: BotApp) -> None:
+    await message.answer(f"У базі знань зараз {len(app.knowledge.chunks)} фрагментів.")
 
 
 def _is_admin(settings: Settings, message: Message) -> bool:

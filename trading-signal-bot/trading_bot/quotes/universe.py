@@ -18,6 +18,11 @@ PUBLIC_PAIRS: dict[str, dict[str, str]] = {
     "SPX": {"yahoo": "^GSPC", "kind": "index"},
     "NAS100": {"yahoo": "^IXIC", "kind": "index"},
     "DJI": {"yahoo": "^DJI", "kind": "index"},
+    "EURGBP": {"yahoo": "EURGBP=X", "kind": "fx"},
+    "AUDJPY": {"yahoo": "AUDJPY=X", "kind": "fx"},
+    "EURCHF": {"yahoo": "EURCHF=X", "kind": "fx"},
+    "XAGUSD": {"yahoo": "SI=F", "kind": "commodity"},
+    "BNBUSD": {"yahoo": "BNB-USD", "kind": "crypto"},
 }
 
 POCKET_PAIRS = [
@@ -34,4 +39,9 @@ POCKET_PAIRS = [
     "ETHUSD",
     "XAUUSD_otc",
     "SP500_otc",
+    "NZDUSD_otc",
+    "EURJPY_otc",
+    "GBPJPY_otc",
+    "XAGUSD_otc",
+    "NASUSD_otc",
 ]

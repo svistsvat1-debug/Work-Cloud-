@@ -58,12 +58,13 @@ def analyze_pair(series: PairSeries, pattern_weights: dict[str, float] | None = 
     atr_pct = (view_5m.atr / price) * 100 if price else 0.0
     if atr_pct < 0.01:
         return None
+    volume_ratio = _volume_ratio(candles_1m)
 
     bull_score, bull_reasons = _score_side(
-        "CALL", view_15m, view_5m, view_1m, patterns, price, support, resistance, atr_pct
+        "CALL", view_15m, view_5m, view_1m, patterns, price, support, resistance, atr_pct, volume_ratio
     )
     bear_score, bear_reasons = _score_side(
-        "PUT", view_15m, view_5m, view_1m, patterns, price, support, resistance, atr_pct
+        "PUT", view_15m, view_5m, view_1m, patterns, price, support, resistance, atr_pct, volume_ratio
     )
 
     weights = pattern_weights or {}
@@ -108,6 +109,7 @@ def analyze_pair(series: PairSeries, pattern_weights: dict[str, float] | None = 
             "support": round(support, 6) if support else 0.0,
             "resistance": round(resistance, 6) if resistance else 0.0,
             "patterns": ",".join(patterns) if patterns else "none",
+            "volume_ratio": round(volume_ratio, 2),
         },
         last_price=price,
         source=series.source,
@@ -143,6 +145,7 @@ def _score_side(
     support: float | None,
     resistance: float | None,
     atr_pct: float,
+    volume_ratio: float,
 ) -> tuple[float, list[str]]:
     score = 0.0
     reasons: list[str] = []
@@ -221,7 +224,24 @@ def _score_side(
     if view_1m.trend.startswith(wanted):
         score += 6
 
+    if volume_ratio >= 1.35:
+        score += 6
+        reasons.append(f"Обсяг вищий за середній (x{volume_ratio:.2f}).")
+    elif 0 < volume_ratio <= 0.55:
+        score -= 5
+        reasons.append("Обсяг нижчий за середній, ринок тихий.")
+
     return score, reasons
+
+
+def _volume_ratio(candles) -> float:
+    if len(candles) < 21:
+        return 1.0
+    recent = [c.volume for c in candles[-21:-1]]
+    avg = sum(recent) / len(recent) if recent else 0.0
+    if avg <= 0:
+        return 1.0
+    return candles[-1].volume / avg
 
 
 def _pattern_multiplier(patterns: list[str], weights: dict[str, float], bullish: bool) -> float:
