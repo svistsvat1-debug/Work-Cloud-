@@ -1,47 +1,34 @@
 from __future__ import annotations
 
-PUBLIC_PAIRS: dict[str, dict[str, str]] = {
-    "EURUSD": {"yahoo": "EURUSD=X", "kind": "fx"},
-    "GBPUSD": {"yahoo": "GBPUSD=X", "kind": "fx"},
-    "USDJPY": {"yahoo": "USDJPY=X", "kind": "fx"},
-    "AUDUSD": {"yahoo": "AUDUSD=X", "kind": "fx"},
-    "USDCAD": {"yahoo": "USDCAD=X", "kind": "fx"},
-    "USDCHF": {"yahoo": "USDCHF=X", "kind": "fx"},
-    "NZDUSD": {"yahoo": "NZDUSD=X", "kind": "fx"},
-    "EURJPY": {"yahoo": "EURJPY=X", "kind": "fx"},
-    "GBPJPY": {"yahoo": "GBPJPY=X", "kind": "fx"},
-    "XAUUSD": {"yahoo": "GC=F", "kind": "commodity"},
-    "BTCUSD": {"yahoo": "BTC-USD", "coinbase": "BTC-USD", "kind": "crypto"},
-    "ETHUSD": {"yahoo": "ETH-USD", "coinbase": "ETH-USD", "kind": "crypto"},
-    "SOLUSD": {"yahoo": "SOL-USD", "coinbase": "SOL-USD", "kind": "crypto"},
-    "XRPUSD": {"yahoo": "XRP-USD", "coinbase": "XRP-USD", "kind": "crypto"},
-    "SPX": {"yahoo": "^GSPC", "kind": "index"},
-    "NAS100": {"yahoo": "^IXIC", "kind": "index"},
-    "DJI": {"yahoo": "^DJI", "kind": "index"},
-    "EURGBP": {"yahoo": "EURGBP=X", "kind": "fx"},
-    "AUDJPY": {"yahoo": "AUDJPY=X", "kind": "fx"},
-    "EURCHF": {"yahoo": "EURCHF=X", "kind": "fx"},
-    "XAGUSD": {"yahoo": "SI=F", "kind": "commodity"},
-    "BNBUSD": {"yahoo": "BNB-USD", "kind": "crypto"},
+# Regular Pocket Option FX pairs, not OTC. TradingView symbols use the live market feed.
+POCKET_LIVE_FX: dict[str, str] = {
+    "EURUSD": "FX_IDC:EURUSD",
+    "GBPUSD": "FX_IDC:GBPUSD",
+    "USDJPY": "FX_IDC:USDJPY",
+    "AUDUSD": "FX_IDC:AUDUSD",
+    "USDCAD": "FX_IDC:USDCAD",
+    "USDCHF": "FX_IDC:USDCHF",
+    "NZDUSD": "FX_IDC:NZDUSD",
+    "AUDCAD": "FX_IDC:AUDCAD",
+    "AUDCHF": "FX_IDC:AUDCHF",
+    "AUDJPY": "FX_IDC:AUDJPY",
+    "CADCHF": "FX_IDC:CADCHF",
+    "CADJPY": "FX_IDC:CADJPY",
+    "CHFJPY": "FX_IDC:CHFJPY",
+    "EURAUD": "FX_IDC:EURAUD",
+    "EURCAD": "FX_IDC:EURCAD",
+    "EURCHF": "FX_IDC:EURCHF",
+    "EURGBP": "FX_IDC:EURGBP",
+    "EURJPY": "FX_IDC:EURJPY",
+    "GBPAUD": "FX_IDC:GBPAUD",
+    "GBPCAD": "FX_IDC:GBPCAD",
+    "GBPCHF": "FX_IDC:GBPCHF",
+    "GBPJPY": "FX_IDC:GBPJPY",
 }
 
-POCKET_PAIRS = [
-    "EURUSD_otc",
-    "GBPUSD_otc",
-    "USDJPY_otc",
-    "AUDUSD_otc",
-    "USDCAD_otc",
-    "USDCHF_otc",
-    "EURUSD",
-    "GBPUSD",
-    "USDJPY",
-    "BTCUSD",
-    "ETHUSD",
-    "XAUUSD_otc",
-    "SP500_otc",
-    "NZDUSD_otc",
-    "EURJPY_otc",
-    "GBPJPY_otc",
-    "XAGUSD_otc",
-    "NASUSD_otc",
-]
+# Kept for optional fallback if TradingView is unavailable.
+PUBLIC_PAIRS: dict[str, dict[str, str]] = {
+    symbol: {"yahoo": f"{symbol}=X", "kind": "fx"} for symbol in POCKET_LIVE_FX
+}
+
+POCKET_PAIRS = list(POCKET_LIVE_FX)

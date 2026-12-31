@@ -12,7 +12,8 @@ from trading_bot.quotes.persist import CandleArchive
 from trading_bot.quotes.pocket_option import PocketOptionQuotes
 from trading_bot.quotes.store import CandleStore
 from trading_bot.quotes.synthetic import generate_series, generate_universe
-from trading_bot.quotes.universe import POCKET_PAIRS, PUBLIC_PAIRS
+from trading_bot.quotes.tradingview import fetch_tradingview_candles
+from trading_bot.quotes.universe import POCKET_LIVE_FX, POCKET_PAIRS, PUBLIC_PAIRS
 from trading_bot.quotes.yahoo import fetch_yahoo_candles
 
 logger = logging.getLogger(__name__)
@@ -62,6 +63,12 @@ class QuoteService:
                     return
                 if source == "pocket":
                     raise RuntimeError(self.last_error or "Pocket Option quotes unavailable")
+            if source in {"auto", "tradingview", "yahoo", "pocket"}:
+                loaded = await self._load_tradingview()
+                if loaded:
+                    return
+                if source == "tradingview":
+                    raise RuntimeError(self.last_error or "TradingView quotes unavailable")
             if source in {"auto", "yahoo", "pocket"}:
                 loaded = await self._load_public()
                 if loaded:
@@ -85,6 +92,40 @@ class QuoteService:
             await self.store.upsert(series)
         self.active_source = "synthetic"
         logger.warning("Using synthetic candles; live quotes are unavailable")
+
+    async def _load_tradingview(self) -> bool:
+        loaded = 0
+        semaphore = asyncio.Semaphore(4)
+
+        async def load_one(symbol: str, tv_symbol: str) -> None:
+            nonlocal loaded
+            async with semaphore:
+                try:
+                    candles = await fetch_tradingview_candles(
+                        tv_symbol,
+                        bars=self.settings.candle_limit,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("TradingView candles failed for %s: %s", symbol, exc)
+                    return
+                if len(candles) < 80:
+                    logger.warning("TradingView returned too few candles for %s", symbol)
+                    return
+                series = PairSeries(symbol=symbol, source="tradingview", candles_1m=candles)
+                await self.store.upsert(series)
+                self.archive.save_series(series, keep=max(self.settings.candle_limit, 1000))
+                loaded += 1
+
+        await asyncio.gather(
+            *(load_one(symbol, tv_symbol) for symbol, tv_symbol in POCKET_LIVE_FX.items())
+        )
+        if loaded:
+            self.active_source = "tradingview"
+            self.last_error = ""
+            logger.info("Loaded TradingView quotes for %s pairs", loaded)
+            return True
+        self.last_error = "TradingView returned no usable pairs"
+        return False
 
     async def _load_public(self) -> bool:
         assert self._http is not None
@@ -162,7 +203,7 @@ class QuoteService:
 
     async def _restore_archive(self) -> None:
         restored = 0
-        for symbol in list(PUBLIC_PAIRS) + POCKET_PAIRS:
+        for symbol in list(POCKET_LIVE_FX) + POCKET_PAIRS:
             series = self.archive.load_series(symbol, self.settings.candle_limit)
             if series and len(series.candles_1m) >= 80:
                 await self.store.upsert(series)

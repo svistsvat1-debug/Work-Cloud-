@@ -8,9 +8,10 @@ Telegram-бот, який 24/7 тримає свічки по парах, шви
 
 1. Telegram: кнопка «Отримати сигнал», текст `сигнал`, `/signal`, історія, статистика, статус.
 2. Live-котирування:
-   - публічні Yahoo Finance + Coinbase (без ключів);
-   - опційно Pocket Option через WebSocket і **вашу власну** сесію `POCKET_OPTION_SSID`;
-   - синтетичний fallback, якщо мережа недоступна.
+   - основне джерело: TradingView, 1-хвилинні свічки;
+   - лише звичайні FX-пари Pocket Option, без OTC: EURUSD, AUDCHF, AUDCAD та інші базові пари;
+   - Yahoo лишається запасним джерелом, якщо TradingView недоступний;
+   - синтетичний fallback лише для аварійних тестів, бойовий сигнал на ньому не видається.
 3. Кодова фільтрація всіх пар: тренд 15m → 5m → 1m, RSI, MACD, ATR, рівні, свічкові патерни.
 4. Гібридна RAG-база: понад 200 оригінальних нотаток, BM25 + локальні вектори.
 5. Щоденне оновлення з `knowledge/inbox/` і `knowledge/sources.json` (RSS, YouTube id, публічні сторінки).
@@ -76,11 +77,11 @@ pytest
 
 ## Джерела котирувань
 
-`QUOTE_SOURCE=auto` (типово):
+`QUOTE_SOURCE=tradingview` (типово):
 
-1. Pocket Option, якщо задано `POCKET_OPTION_SSID`
-2. інакше Yahoo/Coinbase
-3. інакше synthetic
+1. TradingView по звичайних парах Pocket Option, без OTC
+2. якщо задано `QUOTE_SOURCE=auto` і TradingView недоступний — Yahoo
+3. інакше synthetic лише для тестів
 
 Офіційного публічного API в Pocket Option немає. Неофіційний WebSocket може зламатися після змін на стороні брокера. Використовуйте лише сесію власного акаунта. Модуль котирувань лише читає свічки.
 

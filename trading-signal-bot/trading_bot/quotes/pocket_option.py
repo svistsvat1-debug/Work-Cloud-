@@ -2,6 +2,7 @@
 
 Uses the account owner's own SSID. This module never places orders.
 The unofficial websocket protocol can change without notice.
+Only regular symbols are requested; OTC names are ignored by the quote service.
 """
 
 from __future__ import annotations

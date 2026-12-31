@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.5-flash-lite"
     pocket_option_ssid: str = ""
     pocket_option_demo: bool = True
-    quote_source: str = "auto"
+    quote_source: str = "tradingview"
     admin_ids: str = ""
     candle_limit: int = 500
     min_candidate_score: float = 55.0
