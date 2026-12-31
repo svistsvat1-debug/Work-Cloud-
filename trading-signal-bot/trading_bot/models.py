@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 Direction = Literal["CALL", "PUT"]
 SignalStatus = Literal["pending", "win", "loss", "draw", "skipped"]
@@ -108,11 +109,14 @@ class Signal:
                 "Ринок недетермінований.</i>"
             )
         direction_ua = "Вище" if self.direction == "CALL" else "Нижче"
+        price = self._price_label()
         lines = [
             "<b>Торговий сигнал</b>",
             f"Пара: <b>{self.symbol}</b>",
-            f"Напрямок: <b>{direction_ua}</b>",
+            f"Час входу: <b>{self._entry_time_label()}</b>",
             f"Експірація: <b>{self.expiration_min} хв</b>",
+            f"Напрямок: <b>{direction_ua}</b>",
+            f"Поточна ціна: <b>{price}</b>",
             f"Впевненість: <b>{self.confidence}%</b>",
             f"Виплата: <b>{self._payout_label()}</b>",
             "",
@@ -128,6 +132,28 @@ class Signal:
             ]
         )
         return "\n".join(lines)
+
+    def _entry_time_label(self) -> str:
+        stamp = self.created_at
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        local = stamp.astimezone(ZoneInfo("Europe/Warsaw"))
+        return local.strftime("%H:%M:%S")
+
+    def _price_label(self) -> str:
+        price = self.entry_price
+        if price is None:
+            for candidate in self.candidates:
+                if candidate.symbol == self.symbol:
+                    price = candidate.last_price
+                    break
+        if price is None:
+            return "немає даних"
+        if abs(price) >= 100:
+            return f"{price:.3f}"
+        if abs(price) >= 1:
+            return f"{price:.5f}"
+        return f"{price:.6f}"
 
     def _payout_label(self) -> str:
         for candidate in self.candidates:
