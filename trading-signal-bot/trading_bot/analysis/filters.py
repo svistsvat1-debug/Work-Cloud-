@@ -82,20 +82,38 @@ def analyze_pair(series: PairSeries, pattern_weights: dict[str, float] | None = 
         score = bear_score
         reasons = bear_reasons
 
+    wanted = direction_trend(direction)
+    if not view_15m.trend.startswith(wanted) or view_5m.trend.startswith("down" if direction == "CALL" else "up"):
+        return None
+
     expiration = 5
-    if view_1m.trend.startswith(direction_trend(direction)) and abs(view_1m.macd_hist) > 0:
+    if view_1m.trend.startswith(wanted) and abs(view_1m.macd_hist) > 0:
         expiration = 3
     elif view_15m.trend in {"up", "down"}:
         expiration = 5
     else:
         expiration = 15
 
+    payout = float(series.payout or 0)
+    is_otc = series.symbol.endswith("_otc")
+    if payout:
+        reasons.append(f"Виплата Pocket Option: {payout:.0f}%.")
+    if is_otc:
+        reasons.append("OTC-пара Pocket Option.")
+        score += 4
+    if payout >= 85:
+        score += 8
+    elif payout >= 75:
+        score += 4
+    elif 0 < payout < 60:
+        score -= 10
+
     return Candidate(
         symbol=series.symbol,
         direction=direction,  # type: ignore[arg-type]
         score=round(score, 2),
         expiration_min=expiration,
-        reasons=reasons[:6],
+        reasons=reasons[:8],
         patterns=patterns,
         metrics={
             "price": round(price, 6),
@@ -110,6 +128,8 @@ def analyze_pair(series: PairSeries, pattern_weights: dict[str, float] | None = 
             "resistance": round(resistance, 6) if resistance else 0.0,
             "patterns": ",".join(patterns) if patterns else "none",
             "volume_ratio": round(volume_ratio, 2),
+            "payout": round(payout, 1),
+            "otc": "yes" if is_otc else "no",
         },
         last_price=price,
         source=series.source,
@@ -130,8 +150,17 @@ def rank_candidates(
     for series in series_list:
         candidate = analyze_pair(series, pattern_weights=pattern_weights)
         if candidate and candidate.score >= min_score:
+            payout = float(candidate.metrics.get("payout") or 0)
+            if payout and payout < 70:
+                continue
             ranked.append(candidate)
-    ranked.sort(key=lambda item: item.score, reverse=True)
+    ranked.sort(
+        key=lambda item: (
+            0 if str(item.metrics.get("otc")) == "yes" else 1,
+            -float(item.metrics.get("payout") or 0),
+            -item.score,
+        )
+    )
     return ranked[:limit]
 
 

@@ -179,8 +179,10 @@ class QuoteService:
                     demo=self.settings.pocket_option_demo,
                 )
                 await self._po.connect()
+            await self._po.wait_assets()
+            symbols = self._po.ranked_symbols() or POCKET_PAIRS
             loaded = 0
-            for asset in POCKET_PAIRS:
+            for asset in symbols:
                 candles = await self._po.get_candles(asset, period=60)
                 if len(candles) < 80:
                     cached = self.archive.load_series(asset, self.settings.candle_limit)
@@ -191,10 +193,12 @@ class QuoteService:
                     ):
                         candles = cached.candles_1m
                 if len(candles) >= 80:
+                    meta = self._po.assets.get(asset) or {}
                     series = PairSeries(
                         symbol=asset,
                         source="pocket_option",
                         candles_1m=candles[-self.settings.candle_limit :],
+                        payout=float(meta["payout"]) if meta.get("payout") is not None else None,
                     )
                     await self.store.upsert(series)
                     self.archive.save_series(series, keep=max(self.settings.candle_limit, 1000))

@@ -114,6 +114,7 @@ class Signal:
             f"Напрямок: <b>{direction_ua}</b>",
             f"Експірація: <b>{self.expiration_min} хв</b>",
             f"Впевненість: <b>{self.confidence}%</b>",
+            f"Виплата: <b>{self._payout_label()}</b>",
             "",
             "<b>Обґрунтування:</b>",
         ]
@@ -127,3 +128,11 @@ class Signal:
             ]
         )
         return "\n".join(lines)
+
+    def _payout_label(self) -> str:
+        for candidate in self.candidates:
+            if candidate.symbol == self.symbol:
+                payout = candidate.metrics.get("payout")
+                if payout:
+                    return f"{float(payout):.0f}%"
+        return "немає даних"

@@ -26,8 +26,8 @@ class Settings(BaseSettings):
     quote_source: str = "pocket"
     admin_ids: str = ""
     candle_limit: int = 500
-    min_candidate_score: float = 55.0
-    quote_refresh_seconds: int = 45
+    min_candidate_score: float = 68.0
+    quote_refresh_seconds: int = 180
     data_dir: Path = Field(default=ROOT_DIR / "data")
     log_level: str = "INFO"
     knowledge_dir: Path = Field(default=ROOT_DIR / "knowledge")

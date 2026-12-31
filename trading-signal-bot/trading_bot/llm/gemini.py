@@ -64,6 +64,7 @@ def _format_candidates(candidates: list[Candidate]) -> str:
         direction = "Вище" if item.direction == "CALL" else "Нижче"
         blocks.append(
             f"- {item.symbol}: напрямок фільтра {direction}, score={item.score}, "
+            f"виплата {item.metrics.get('payout', 0)}%, OTC={item.metrics.get('otc', 'no')}, "
             f"експирація {item.expiration_min} хв, ціна {item.last_price:.6f}, "
             f"метрики [{metrics}], причини: {reasons}"
         )

@@ -19,7 +19,10 @@ def signal_from_rules(candidates: list[Candidate], knowledge: list[str], reason:
         )
     best = candidates[0]
     confidence = int(max(52, min(86, best.score)))
-    rationale = list(best.reasons[:3])
+    rationale = list(best.reasons[:4])
+    payout = best.metrics.get("payout")
+    if payout:
+        rationale.append(f"Обрано з урахуванням виплати {float(payout):.0f}% і пріоритету OTC.")
     if knowledge:
         rationale.append("Рішення звірене з локальною базою знань.")
     if reason:

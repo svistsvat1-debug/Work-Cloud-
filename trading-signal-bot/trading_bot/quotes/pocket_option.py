@@ -50,8 +50,10 @@ class PocketOptionQuotes:
         self._pending: dict[str, asyncio.Future[list[Candle]]] = {}
         self._history_waiters: dict[str, asyncio.Future[list[Candle]]] = {}
         self._auth = asyncio.Event()
+        self._assets_ready = asyncio.Event()
         self._closed = False
         self.guest = not self.ssid
+        self.assets: dict[str, dict[str, Any]] = {}
 
     async def connect(self) -> None:
         self._closed = False
@@ -85,6 +87,8 @@ class PocketOptionQuotes:
                 pass
         self._ws = None
         self._auth = asyncio.Event()
+        self._assets_ready = asyncio.Event()
+        self.assets = {}
 
     async def get_candles(self, asset: str, period: int = 60, timeout: float = 10.0) -> list[Candle]:
         if self._ws is None:
@@ -189,6 +193,7 @@ class PocketOptionQuotes:
         if isinstance(data, dict):
             self._resolve_candles(data)
         elif isinstance(data, list) and data and isinstance(data[0], list):
+            self._store_assets(data)
             return
 
     def _resolve_candles(self, body: Any) -> None:
@@ -250,6 +255,35 @@ class PocketOptionQuotes:
                 break
         return [merged[ts] for ts in sorted(merged)]
 
+    async def wait_assets(self, timeout: float = 8.0) -> dict[str, dict[str, Any]]:
+        try:
+            await asyncio.wait_for(self._assets_ready.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            logger.warning("Pocket Option asset list timeout")
+        return self.assets
+
+    def ranked_symbols(self) -> list[str]:
+        tradable = [
+            item
+            for item in self.assets.values()
+            if item.get("tradable") and item.get("symbol")
+        ]
+        tradable.sort(
+            key=lambda item: (
+                0 if item.get("is_otc") else 1,
+                -float(item.get("payout") or 0),
+                str(item.get("symbol")),
+            )
+        )
+        return [str(item["symbol"]) for item in tradable]
+
+    def _store_assets(self, rows: list[Any]) -> None:
+        parsed = parse_po_assets(rows)
+        if not parsed:
+            return
+        self.assets = parsed
+        self._assets_ready.set()
+
 
 def parse_po_candles(body: dict[str, Any]) -> list[Candle]:
     raw = body.get("candles") or body.get("data") or body.get("history") or []
@@ -295,6 +329,27 @@ def _guest_auth() -> str:
     return "42" + json.dumps(["auth", {"token": token, "balance": 50000, "isFastHistory": True}])
 
 
+def parse_po_assets(rows: list[Any]) -> dict[str, dict[str, Any]]:
+    assets: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, list) or len(row) < 15:
+            continue
+        symbol = str(row[1])
+        try:
+            payout = float(row[5] or 0)
+        except (TypeError, ValueError):
+            payout = 0.0
+        assets[symbol] = {
+            "symbol": symbol,
+            "name": str(row[2]),
+            "type": str(row[3]),
+            "payout": payout,
+            "is_otc": bool(row[9]) or symbol.endswith("_otc"),
+            "tradable": bool(row[14]),
+        }
+    return assets
+
+
 def _normalize_ssid(ssid: str) -> str:
     value = ssid.strip()
     if value.startswith("42"):
@@ -316,7 +371,12 @@ def _as_text(message: Any) -> str:
 
 
 async def _connect_ws(url: str, ssl_context: ssl.SSLContext) -> Any:
-    kwargs = {"ssl": ssl_context, "open_timeout": 10, "max_size": 8 * 1024 * 1024}
+    kwargs = {
+        "ssl": ssl_context,
+        "open_timeout": 10,
+        "max_size": 8 * 1024 * 1024,
+        "ping_interval": None,
+    }
     try:
         return await websockets.connect(url, additional_headers=HEADERS, **kwargs)
     except TypeError:

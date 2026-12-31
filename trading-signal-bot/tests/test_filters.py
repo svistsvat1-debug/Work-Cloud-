@@ -21,3 +21,16 @@ def test_rank_returns_limited_sorted_list() -> None:
     assert 1 <= len(ranked) <= 2
     if len(ranked) == 2:
         assert ranked[0].score >= ranked[1].score
+
+
+def test_rank_prefers_otc_and_higher_payout() -> None:
+    candles = make_trend_candles(bullish=True)
+    universe = [
+        PairSeries(symbol="EURUSD", source="test", candles_1m=candles, payout=92),
+        PairSeries(symbol="EURUSD_otc", source="test", candles_1m=candles, payout=80),
+        PairSeries(symbol="GBPUSD_otc", source="test", candles_1m=candles, payout=92),
+    ]
+    ranked = rank_candidates(universe, min_score=20, limit=3)
+    assert ranked
+    assert ranked[0].symbol == "GBPUSD_otc"
+    assert ranked[0].metrics["payout"] == 92
