@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import time
+from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandStart
 from aiogram.types import KeyboardButton, Message, ReplyKeyboardMarkup
@@ -208,6 +212,14 @@ async def cmd_knowledge(message: Message, app: BotApp) -> None:
     await message.answer(f"У базі знань зараз {len(app.knowledge.chunks)} фрагментів.")
 
 
+@router.message()
+async def cmd_fallback(message: Message) -> None:
+    await message.answer(
+        "Напишіть «Отримати сигнал» або /signal.",
+        reply_markup=main_keyboard(),
+    )
+
+
 def _is_admin(settings: Settings, message: Message) -> bool:
     if not settings.admin_id_set:
         return True
@@ -224,18 +236,43 @@ async def run_bot(
 ) -> None:
     if not settings.telegram_bot_token:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is missing")
+    session = AiohttpSession(timeout=40)
     bot = Bot(
         settings.telegram_bot_token,
+        session=session,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
     dp = Dispatcher()
     app = BotApp(settings, pipeline, quotes, journal, knowledge)
     app.setup(dp)
+    heartbeat = settings.data_dir / "bot.heartbeat"
+    watch = asyncio.create_task(_watch_runtime(heartbeat))
     await quotes.start(wait=False)
     await app.start_jobs(bot)
     try:
-        await dp.start_polling(bot)
+        await dp.start_polling(bot, polling_timeout=20, handle_signals=False)
     finally:
+        watch.cancel()
         app.scheduler.shutdown(wait=False)
         await quotes.stop()
         await bot.session.close()
+
+
+def runtime_paused(previous_wall: float, now_wall: float, limit: float = 25.0) -> bool:
+    return now_wall - previous_wall > limit
+
+
+async def _watch_runtime(heartbeat: Path) -> None:
+    heartbeat.parent.mkdir(parents=True, exist_ok=True)
+    wall = time.time()
+    try:
+        while True:
+            heartbeat.write_text(str(time.time()), encoding="utf-8")
+            await asyncio.sleep(5)
+            now = time.time()
+            if runtime_paused(wall, now):
+                logger.error("Runtime pause detected (%.0fs), restarting bot", now - wall)
+                os._exit(75)
+            wall = now
+    except asyncio.CancelledError:
+        return

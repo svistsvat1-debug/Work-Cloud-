@@ -19,9 +19,16 @@ from trading_bot.rag.store import KnowledgeBase
 
 def build_runtime():
     settings = get_settings()
+    settings.ensure_dirs()
+    log_path = settings.data_dir / "bot.log"
     logging.basicConfig(
         level=getattr(logging, settings.log_level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=[
+            logging.StreamHandler(sys.stdout),
+            logging.FileHandler(log_path, encoding="utf-8"),
+        ],
+        force=True,
     )
     quotes = QuoteService(settings)
     knowledge = KnowledgeBase(settings.knowledge_dir, vector_db=settings.vector_db_path)

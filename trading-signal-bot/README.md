@@ -46,6 +46,8 @@ python -m trading_bot signal
 
 ```bash
 python -m trading_bot bot
+# або з автоперезапуском, якщо процес завис після паузи середовища
+bash scripts/run_bot.sh
 ```
 
 Інші команди:

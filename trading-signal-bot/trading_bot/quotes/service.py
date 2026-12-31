@@ -203,7 +203,9 @@ class QuoteService:
 
     async def _load_pocket(self) -> bool:
         try:
-            if self._po is None:
+            if self._po is None or self._po._closed or self._po._ws is None:
+                if self._po is not None:
+                    await self._po.close()
                 self._po = PocketOptionQuotes(
                     self.settings.pocket_option_ssid,
                     demo=self.settings.pocket_option_demo,

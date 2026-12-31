@@ -108,7 +108,7 @@ class PocketOptionQuotes:
             self._pending[key] = future
             payload = json.dumps(["changeSymbol", {"asset": asset, "period": period}])
             try:
-                await asyncio.wait_for(self._ws.send(f"42{payload}"), timeout=timeout)
+                await self._send(f"42{payload}", timeout=timeout)
                 candles = await asyncio.wait_for(future, timeout=timeout)
             except asyncio.TimeoutError:
                 logger.warning("Pocket Option candle timeout for %s", asset)
@@ -148,11 +148,12 @@ class PocketOptionQuotes:
             while not self._closed and self._ws is not None:
                 await asyncio.sleep(20)
                 if self._ws is not None:
-                    await self._ws.send('42["ps"]')
+                    await self._send('42["ps"]')
         except asyncio.CancelledError:
             return
         except Exception as exc:  # noqa: BLE001
             logger.warning("Pocket Option ping stopped: %s", exc)
+            await self.close()
 
     async def _read_loop(self) -> None:
         assert self._ws is not None
@@ -172,7 +173,7 @@ class PocketOptionQuotes:
         text = str(raw)
         if text == "2":
             if self._ws is not None:
-                await self._ws.send("3")
+                await self._send("3")
             return
         if "NotAuthorized" in text:
             raise ConnectionError("Pocket Option rejected SSID")
@@ -254,7 +255,7 @@ class PocketOptionQuotes:
                     },
                 ]
             )
-            await self._ws.send(f"42{payload}")
+            await self._send(f"42{payload}")
             try:
                 extra = await asyncio.wait_for(waiter, timeout=8)
             except asyncio.TimeoutError:
@@ -267,6 +268,11 @@ class PocketOptionQuotes:
             if len(merged) == before:
                 break
         return [merged[ts] for ts in sorted(merged)]
+
+    async def _send(self, payload: str, timeout: float = 6.0) -> None:
+        if self._ws is None:
+            raise ConnectionError("Pocket Option is not connected")
+        await asyncio.wait_for(self._ws.send(payload), timeout=timeout)
 
     async def wait_assets(self, timeout: float = 8.0) -> dict[str, dict[str, Any]]:
         try:
