@@ -36,7 +36,7 @@ class SignalPipeline:
         ):
             signal = signal_from_rules([], [])
             signal.skip = True
-            signal.skip_reason = "Немає прямих котирувань Pocket Option. Потрібна сесія вашого акаунта."
+            signal.skip_reason = "Немає прямих котирувань Pocket Option."
             signal.rationale = [signal.skip_reason]
             self.journal.log_signal(signal, chat_id=chat_id)
             return signal

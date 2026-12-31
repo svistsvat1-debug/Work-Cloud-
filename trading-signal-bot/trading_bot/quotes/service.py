@@ -58,12 +58,6 @@ class QuoteService:
                 await self._load_synthetic()
                 return
             if source == "pocket":
-                if not self.settings.pocket_option_ssid:
-                    await self.store.clear()
-                    self.last_error = "POCKET_OPTION_SSID is missing"
-                    self.active_source = "pocket_unavailable"
-                    logger.error("Pocket Option quotes requested, but session is missing")
-                    return
                 loaded = await self._load_pocket()
                 if not loaded:
                     await self.store.clear()
@@ -190,7 +184,11 @@ class QuoteService:
                 candles = await self._po.get_candles(asset, period=60)
                 if len(candles) < 80:
                     cached = self.archive.load_series(asset, self.settings.candle_limit)
-                    if cached and len(cached.candles_1m) >= 80:
+                    if (
+                        cached
+                        and cached.source == "pocket_option"
+                        and len(cached.candles_1m) >= 80
+                    ):
                         candles = cached.candles_1m
                 if len(candles) >= 80:
                     series = PairSeries(

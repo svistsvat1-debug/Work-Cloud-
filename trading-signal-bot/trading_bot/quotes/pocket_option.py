@@ -1,6 +1,7 @@
 """Read-only Pocket Option quote client.
 
-Uses the account owner's own SSID. This module never places orders.
+Uses the account owner's own SSID when provided, otherwise a Pocket Option guest demo session.
+This module never places orders.
 The unofficial websocket protocol can change without notice.
 Only regular symbols are requested; OTC names are ignored by the quote service.
 """
@@ -10,7 +11,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import ssl
+import string
 from typing import Any
 
 import websockets
@@ -20,8 +23,8 @@ from trading_bot.models import Candle
 logger = logging.getLogger(__name__)
 
 DEMO_URLS = [
-    "wss://demo-api-eu.po.market/socket.io/?EIO=4&transport=websocket",
     "wss://try-demo-eu.po.market/socket.io/?EIO=4&transport=websocket",
+    "wss://demo-api-eu.po.market/socket.io/?EIO=4&transport=websocket",
 ]
 REAL_URLS = [
     "wss://api-eu.po.market/socket.io/?EIO=4&transport=websocket",
@@ -45,12 +48,14 @@ class PocketOptionQuotes:
         self._reader: asyncio.Task[None] | None = None
         self._pinger: asyncio.Task[None] | None = None
         self._pending: dict[str, asyncio.Future[list[Candle]]] = {}
+        self._history_waiters: dict[str, asyncio.Future[list[Candle]]] = {}
         self._auth = asyncio.Event()
         self._closed = False
+        self.guest = not self.ssid
 
     async def connect(self) -> None:
         self._closed = False
-        urls = DEMO_URLS if self.demo or _ssid_is_demo(self.ssid) else REAL_URLS
+        urls = DEMO_URLS if self.guest or self.demo or _ssid_is_demo(self.ssid) else REAL_URLS
         last_error: Exception | None = None
         ssl_context = ssl.create_default_context()
         for url in urls:
@@ -92,12 +97,12 @@ class PocketOptionQuotes:
         await self._ws.send(f"42{payload}")
         try:
             candles = await asyncio.wait_for(future, timeout=timeout)
-            return candles
         except asyncio.TimeoutError:
             logger.warning("Pocket Option candle timeout for %s", asset)
             return []
         finally:
             self._pending.pop(key, None)
+        return await self._fill_history(asset, period, candles, target=500)
 
     async def _handshake(self) -> None:
         assert self._ws is not None
@@ -109,7 +114,17 @@ class PocketOptionQuotes:
         conn = _as_text(await asyncio.wait_for(self._ws.recv(), timeout=10))
         if not conn.startswith("40"):
             raise ConnectionError(f"Unexpected Pocket Option handshake: {conn[:80]}")
-        await self._ws.send(_normalize_ssid(self.ssid))
+        await self._ws.send(_guest_auth() if self.guest else _normalize_ssid(self.ssid))
+        deadline = asyncio.get_running_loop().time() + 10
+        while asyncio.get_running_loop().time() < deadline:
+            raw = await asyncio.wait_for(self._ws.recv(), timeout=5)
+            text = _as_text(raw)
+            if "NotAuthorized" in text:
+                raise ConnectionError("Pocket Option rejected the session")
+            if "successauth" in text:
+                self._auth.set()
+                return
+        raise ConnectionError("Pocket Option did not confirm authorization")
 
     async def _ping_loop(self) -> None:
         try:
@@ -163,7 +178,7 @@ class PocketOptionQuotes:
         body = data[1] if len(data) > 1 else {}
         if event == "successauth":
             self._auth.set()
-        elif event in {"updateStream", "loadHistoryPeriod", "updateHistoryNew", "updateHistoryNewFast"}:
+        elif event in {"updateStream", "loadHistoryPeriod", "loadHistoryPeriodFast", "updateHistoryNew", "updateHistoryNewFast"}:
             self._resolve_candles(body)
 
     async def _handle_payload_text(self, text: str) -> None:
@@ -183,15 +198,57 @@ class PocketOptionQuotes:
         period = int(body.get("period") or 60)
         key = f"{asset}_{period}"
         future = self._pending.get(key)
-        if future is None or future.done():
-            # Resolve the first pending request if the server omitted asset metadata.
-            if self._pending:
-                key, future = next(iter(self._pending.items()))
-            else:
-                return
+        if (future is None or future.done()) and self._pending:
+            key, future = next(iter(self._pending.items()))
         candles = parse_po_candles(body)
+        waiter = self._history_waiters.get(asset) or (
+            next(iter(self._history_waiters.values())) if self._history_waiters else None
+        )
+        if waiter is not None and not waiter.done() and candles:
+            waiter.set_result(candles)
         if candles and future is not None and not future.done():
             future.set_result(candles)
+
+    async def _fill_history(
+        self,
+        asset: str,
+        period: int,
+        candles: list[Candle],
+        target: int,
+    ) -> list[Candle]:
+        merged = {candle.ts: candle for candle in candles}
+        for _ in range(8):
+            if len(merged) >= target or self._ws is None:
+                break
+            oldest = min(merged)
+            loop = asyncio.get_running_loop()
+            waiter: asyncio.Future[list[Candle]] = loop.create_future()
+            self._history_waiters[asset] = waiter
+            payload = json.dumps(
+                [
+                    "loadHistoryPeriod",
+                    {
+                        "asset": asset,
+                        "index": oldest,
+                        "time": oldest,
+                        "offset": 9000,
+                        "period": period,
+                    },
+                ]
+            )
+            await self._ws.send(f"42{payload}")
+            try:
+                extra = await asyncio.wait_for(waiter, timeout=8)
+            except asyncio.TimeoutError:
+                break
+            finally:
+                self._history_waiters.pop(asset, None)
+            before = len(merged)
+            for candle in extra:
+                merged[candle.ts] = candle
+            if len(merged) == before:
+                break
+        return [merged[ts] for ts in sorted(merged)]
 
 
 def parse_po_candles(body: dict[str, Any]) -> list[Candle]:
@@ -231,6 +288,11 @@ def _parse_one_candle(item: Any) -> Candle | None:
     except (TypeError, ValueError):
         return None
     return None
+
+
+def _guest_auth() -> str:
+    token = "".join(random.choice(string.ascii_letters + string.digits) for _ in range(10))
+    return "42" + json.dumps(["auth", {"token": token, "balance": 50000, "isFastHistory": True}])
 
 
 def _normalize_ssid(ssid: str) -> str:
