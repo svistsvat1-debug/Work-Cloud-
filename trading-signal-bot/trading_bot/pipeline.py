@@ -31,6 +31,15 @@ class SignalPipeline:
 
     async def generate(self, chat_id: int | None = None) -> Signal:
         series = await self.quotes.snapshot()
+        if self.settings.quote_source.lower().strip() == "pocket" and (
+            self.quotes.active_source != "pocket_option" or not series
+        ):
+            signal = signal_from_rules([], [])
+            signal.skip = True
+            signal.skip_reason = "Немає прямих котирувань Pocket Option. Потрібна сесія вашого акаунта."
+            signal.rationale = [signal.skip_reason]
+            self.journal.log_signal(signal, chat_id=chat_id)
+            return signal
         if self.quotes.active_source == "synthetic":
             signal = signal_from_rules(
                 [],

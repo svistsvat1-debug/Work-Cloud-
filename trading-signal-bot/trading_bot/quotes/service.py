@@ -57,25 +57,41 @@ class QuoteService:
             if source == "synthetic":
                 await self._load_synthetic()
                 return
+            if source == "pocket":
+                if not self.settings.pocket_option_ssid:
+                    await self.store.clear()
+                    self.last_error = "POCKET_OPTION_SSID is missing"
+                    self.active_source = "pocket_unavailable"
+                    logger.error("Pocket Option quotes requested, but session is missing")
+                    return
+                loaded = await self._load_pocket()
+                if not loaded:
+                    await self.store.clear()
+                    self.active_source = "pocket_unavailable"
+                    logger.error("Pocket Option quotes unavailable: %s", self.last_error)
+                return
             if source in {"auto", "pocket"} and self.settings.pocket_option_ssid:
                 loaded = await self._load_pocket()
                 if loaded:
                     return
-                if source == "pocket":
-                    raise RuntimeError(self.last_error or "Pocket Option quotes unavailable")
-            if source in {"auto", "tradingview", "yahoo", "pocket"}:
+            if source in {"auto", "tradingview", "yahoo"}:
                 loaded = await self._load_tradingview()
                 if loaded:
                     return
                 if source == "tradingview":
                     raise RuntimeError(self.last_error or "TradingView quotes unavailable")
-            if source in {"auto", "yahoo", "pocket"}:
+            if source in {"auto", "yahoo"}:
                 loaded = await self._load_public()
                 if loaded:
                     return
             await self._load_synthetic()
         except Exception as exc:  # noqa: BLE001
             self.last_error = str(exc)
+            if source == "pocket":
+                await self.store.clear()
+                self.active_source = "pocket_unavailable"
+                logger.exception("Pocket Option quote refresh failed")
+                return
             logger.exception("Quote refresh failed, using synthetic fallback")
             await self._load_synthetic()
 
@@ -205,9 +221,12 @@ class QuoteService:
         restored = 0
         for symbol in list(POCKET_LIVE_FX) + POCKET_PAIRS:
             series = self.archive.load_series(symbol, self.settings.candle_limit)
-            if series and len(series.candles_1m) >= 80:
-                await self.store.upsert(series)
-                restored += 1
+            if not series or len(series.candles_1m) < 80:
+                continue
+            if self.settings.quote_source.lower().strip() == "pocket" and series.source != "pocket_option":
+                continue
+            await self.store.upsert(series)
+            restored += 1
         if restored:
             logger.info("Restored %s pairs from candle archive", restored)
 

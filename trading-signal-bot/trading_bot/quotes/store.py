@@ -24,6 +24,10 @@ class CandleStore:
         async with self._lock:
             self._series[series.symbol] = stored
 
+    async def clear(self) -> None:
+        async with self._lock:
+            self._series.clear()
+
     async def snapshot(self) -> list[PairSeries]:
         async with self._lock:
             return list(self._series.values())
