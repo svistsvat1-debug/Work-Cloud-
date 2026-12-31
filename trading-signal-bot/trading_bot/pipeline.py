@@ -1,0 +1,76 @@
+from __future__ import annotations
+
+import logging
+
+from trading_bot.analysis.filters import rank_candidates
+from trading_bot.config import Settings
+from trading_bot.learning.journal import SignalJournal
+from trading_bot.llm.fallback import signal_from_rules
+from trading_bot.llm.gemini import GeminiClient
+from trading_bot.models import Signal
+from trading_bot.quotes.service import QuoteService
+from trading_bot.rag.store import KnowledgeBase
+
+logger = logging.getLogger(__name__)
+
+
+class SignalPipeline:
+    def __init__(
+        self,
+        settings: Settings,
+        quotes: QuoteService,
+        knowledge: KnowledgeBase,
+        journal: SignalJournal,
+        gemini: GeminiClient,
+    ) -> None:
+        self.settings = settings
+        self.quotes = quotes
+        self.knowledge = knowledge
+        self.journal = journal
+        self.gemini = gemini
+
+    async def generate(self, chat_id: int | None = None) -> Signal:
+        series = await self.quotes.snapshot()
+        weights = self.journal.pattern_weights()
+        candidates = rank_candidates(
+            series,
+            min_score=self.settings.min_candidate_score,
+            limit=7,
+            pattern_weights=weights,
+        )
+        query = _rag_query(candidates)
+        knowledge = self.knowledge.search(query, k=5)
+        signal: Signal
+        if not candidates:
+            signal = signal_from_rules([], knowledge)
+        elif self.gemini.enabled:
+            try:
+                signal = await self.gemini.choose_signal(candidates, knowledge)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Gemini failed, falling back to rules: %s", exc)
+                signal = signal_from_rules(
+                    candidates,
+                    knowledge,
+                    reason="Gemini зараз недоступний, використано кодовий відбір.",
+                )
+        else:
+            signal = signal_from_rules(
+                candidates,
+                knowledge,
+                reason="Ключ Gemini не задано, використано кодовий відбір.",
+            )
+        self.journal.log_signal(signal, chat_id=chat_id)
+        return signal
+
+
+def _rag_query(candidates) -> str:
+    if not candidates:
+        return "коли краще не торгувати немає сетапу ризик менеджмент"
+    parts = ["мультитаймфрейм тренд підтримка опір свічковий патерн"]
+    for item in candidates[:5]:
+        parts.append(item.symbol)
+        parts.append("вище" if item.direction == "CALL" else "нижче")
+        parts.extend(item.patterns)
+        parts.append(str(item.metrics.get("trend_15m", "")))
+        parts.append(str(item.metrics.get("patterns", "")))
+    return " ".join(parts)

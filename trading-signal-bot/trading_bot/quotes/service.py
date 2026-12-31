@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+
+import httpx
+
+from trading_bot.config import Settings
+from trading_bot.models import PairSeries
+from trading_bot.quotes.coinbase import fetch_coinbase_candles
+from trading_bot.quotes.pocket_option import PocketOptionQuotes
+from trading_bot.quotes.store import CandleStore
+from trading_bot.quotes.synthetic import generate_series, generate_universe
+from trading_bot.quotes.universe import POCKET_PAIRS, PUBLIC_PAIRS
+from trading_bot.quotes.yahoo import fetch_yahoo_candles
+
+logger = logging.getLogger(__name__)
+
+
+class QuoteService:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.store = CandleStore(maxlen=max(settings.candle_limit, 500))
+        self._http: httpx.AsyncClient | None = None
+        self._po: PocketOptionQuotes | None = None
+        self._task: asyncio.Task[None] | None = None
+        self.active_source = "none"
+        self.last_error = ""
+
+    async def start(self) -> None:
+        self._http = httpx.AsyncClient(follow_redirects=True)
+        await self.refresh()
+        self._task = asyncio.create_task(self._loop())
+
+    async def stop(self) -> None:
+        if self._task:
+            self._task.cancel()
+        if self._po:
+            await self._po.close()
+        if self._http:
+            await self._http.aclose()
+
+    async def snapshot(self) -> list[PairSeries]:
+        series = await self.store.snapshot()
+        if series:
+            return series
+        await self.refresh()
+        return await self.store.snapshot()
+
+    async def refresh(self) -> None:
+        source = self.settings.quote_source.lower().strip() or "auto"
+        try:
+            if source == "synthetic":
+                await self._load_synthetic()
+                return
+            if source in {"auto", "pocket"} and self.settings.pocket_option_ssid:
+                loaded = await self._load_pocket()
+                if loaded:
+                    return
+                if source == "pocket":
+                    raise RuntimeError(self.last_error or "Pocket Option quotes unavailable")
+            if source in {"auto", "yahoo", "pocket"}:
+                loaded = await self._load_public()
+                if loaded:
+                    return
+            await self._load_synthetic()
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = str(exc)
+            logger.exception("Quote refresh failed, using synthetic fallback")
+            await self._load_synthetic()
+
+    async def _loop(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(max(15, self.settings.quote_refresh_seconds))
+                await self.refresh()
+        except asyncio.CancelledError:
+            return
+
+    async def _load_synthetic(self) -> None:
+        for series in generate_universe(self.settings.candle_limit):
+            await self.store.upsert(series)
+        self.active_source = "synthetic"
+        logger.warning("Using synthetic candles; live quotes are unavailable")
+
+    async def _load_public(self) -> bool:
+        assert self._http is not None
+        loaded = 0
+        for symbol, meta in PUBLIC_PAIRS.items():
+            candles = []
+            try:
+                candles = await fetch_yahoo_candles(
+                    self._http,
+                    meta["yahoo"],
+                    limit=self.settings.candle_limit,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Yahoo candles failed for %s: %s", symbol, exc)
+            if len(candles) < 80 and meta.get("coinbase"):
+                try:
+                    candles = await fetch_coinbase_candles(
+                        self._http,
+                        meta["coinbase"],
+                        limit=self.settings.candle_limit,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Coinbase candles failed for %s: %s", symbol, exc)
+            if len(candles) >= 80:
+                await self.store.upsert(
+                    PairSeries(symbol=symbol, source="yahoo" if not meta.get("coinbase") or candles else "public", candles_1m=candles)
+                )
+                loaded += 1
+        if loaded:
+            self.active_source = "public"
+            self.last_error = ""
+            logger.info("Loaded public quotes for %s pairs", loaded)
+            return True
+        return False
+
+    async def _load_pocket(self) -> bool:
+        try:
+            if self._po is None:
+                self._po = PocketOptionQuotes(
+                    self.settings.pocket_option_ssid,
+                    demo=self.settings.pocket_option_demo,
+                )
+                await self._po.connect()
+            loaded = 0
+            for asset in POCKET_PAIRS:
+                candles = await self._po.get_candles(asset, period=60)
+                if len(candles) >= 80:
+                    await self.store.upsert(
+                        PairSeries(
+                            symbol=asset,
+                            source="pocket_option",
+                            candles_1m=candles[-self.settings.candle_limit :],
+                        )
+                    )
+                    loaded += 1
+            if loaded:
+                self.active_source = "pocket_option"
+                self.last_error = ""
+                logger.info("Loaded Pocket Option quotes for %s pairs", loaded)
+                return True
+            self.last_error = "Pocket Option returned too few candles"
+            return False
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = str(exc)
+            logger.warning("Pocket Option quotes failed: %s", exc)
+            if self._po:
+                await self._po.close()
+                self._po = None
+            return False
+
+
+def synthetic_pair(symbol: str = "EURUSD", count: int = 500) -> PairSeries:
+    return generate_series(symbol, count=count, seed=7)

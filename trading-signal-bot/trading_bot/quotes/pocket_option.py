@@ -1,0 +1,259 @@
+"""Read-only Pocket Option quote client.
+
+Uses the account owner's own SSID. This module never places orders.
+The unofficial websocket protocol can change without notice.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import ssl
+from typing import Any
+
+import websockets
+
+from trading_bot.models import Candle
+
+logger = logging.getLogger(__name__)
+
+DEMO_URLS = [
+    "wss://demo-api-eu.po.market/socket.io/?EIO=4&transport=websocket",
+    "wss://try-demo-eu.po.market/socket.io/?EIO=4&transport=websocket",
+]
+REAL_URLS = [
+    "wss://api-eu.po.market/socket.io/?EIO=4&transport=websocket",
+    "wss://api-sc.po.market/socket.io/?EIO=4&transport=websocket",
+    "wss://api-hk.po.market/socket.io/?EIO=4&transport=websocket",
+]
+HEADERS = {
+    "Origin": "https://pocketoption.com",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    ),
+}
+
+
+class PocketOptionQuotes:
+    def __init__(self, ssid: str, demo: bool = True) -> None:
+        self.ssid = ssid.strip()
+        self.demo = demo
+        self._ws: Any = None
+        self._reader: asyncio.Task[None] | None = None
+        self._pinger: asyncio.Task[None] | None = None
+        self._pending: dict[str, asyncio.Future[list[Candle]]] = {}
+        self._auth = asyncio.Event()
+        self._closed = False
+
+    async def connect(self) -> None:
+        urls = DEMO_URLS if self.demo or _ssid_is_demo(self.ssid) else REAL_URLS
+        last_error: Exception | None = None
+        ssl_context = ssl.create_default_context()
+        for url in urls:
+            try:
+                self._ws = await _connect_ws(url, ssl_context)
+                await self._handshake()
+                self._reader = asyncio.create_task(self._read_loop())
+                self._pinger = asyncio.create_task(self._ping_loop())
+                await asyncio.wait_for(self._auth.wait(), timeout=12)
+                logger.info("Pocket Option quotes connected via %s", url)
+                return
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
+                logger.warning("Pocket Option connect failed for %s: %s", url, exc)
+                await self.close()
+        raise ConnectionError(f"Pocket Option websocket unavailable: {last_error}")
+
+    async def close(self) -> None:
+        self._closed = True
+        for task in (self._reader, self._pinger):
+            if task:
+                task.cancel()
+        if self._ws is not None:
+            try:
+                await self._ws.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._ws = None
+        self._auth = asyncio.Event()
+
+    async def get_candles(self, asset: str, period: int = 60, timeout: float = 10.0) -> list[Candle]:
+        if self._ws is None:
+            raise ConnectionError("Pocket Option is not connected")
+        key = f"{asset}_{period}"
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[list[Candle]] = loop.create_future()
+        self._pending[key] = future
+        payload = json.dumps(["changeSymbol", {"asset": asset, "period": period}])
+        await self._ws.send(f"42{payload}")
+        try:
+            candles = await asyncio.wait_for(future, timeout=timeout)
+            return candles
+        except asyncio.TimeoutError:
+            logger.warning("Pocket Option candle timeout for %s", asset)
+            return []
+        finally:
+            self._pending.pop(key, None)
+
+    async def _handshake(self) -> None:
+        assert self._ws is not None
+        initial = await asyncio.wait_for(self._ws.recv(), timeout=10)
+        initial_text = _as_text(initial)
+        if not (initial_text.startswith("0") and "sid" in initial_text):
+            raise ConnectionError(f"Unexpected Pocket Option greeting: {initial_text[:80]}")
+        await self._ws.send("40")
+        conn = _as_text(await asyncio.wait_for(self._ws.recv(), timeout=10))
+        if not conn.startswith("40"):
+            raise ConnectionError(f"Unexpected Pocket Option handshake: {conn[:80]}")
+        await self._ws.send(_normalize_ssid(self.ssid))
+
+    async def _ping_loop(self) -> None:
+        try:
+            while not self._closed and self._ws is not None:
+                await asyncio.sleep(20)
+                if self._ws is not None:
+                    await self._ws.send('42["ps"]')
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Pocket Option ping stopped: %s", exc)
+
+    async def _read_loop(self) -> None:
+        assert self._ws is not None
+        try:
+            async for raw in self._ws:
+                await self._handle_message(raw)
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Pocket Option reader stopped: %s", exc)
+
+    async def _handle_message(self, raw: Any) -> None:
+        if isinstance(raw, bytes):
+            text = raw.decode("utf-8", errors="ignore")
+            await self._handle_payload_text(text)
+            return
+        text = str(raw)
+        if text == "2":
+            if self._ws is not None:
+                await self._ws.send("3")
+            return
+        if "NotAuthorized" in text:
+            raise ConnectionError("Pocket Option rejected SSID")
+        if text.startswith("42"):
+            await self._handle_event_text(text[2:])
+        elif text.startswith("451-"):
+            # Next frame is usually a binary JSON attachment; handled in bytes branch.
+            return
+        elif text.startswith("{"):
+            await self._handle_payload_text(text)
+
+    async def _handle_event_text(self, payload: str) -> None:
+        try:
+            data = json.loads(payload)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(data, list) or not data:
+            return
+        event = data[0]
+        body = data[1] if len(data) > 1 else {}
+        if event == "successauth":
+            self._auth.set()
+        elif event in {"updateStream", "loadHistoryPeriod", "updateHistoryNew", "updateHistoryNewFast"}:
+            self._resolve_candles(body)
+
+    async def _handle_payload_text(self, text: str) -> None:
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            return
+        if isinstance(data, dict):
+            self._resolve_candles(data)
+        elif isinstance(data, list) and data and isinstance(data[0], list):
+            return
+
+    def _resolve_candles(self, body: Any) -> None:
+        if not isinstance(body, dict):
+            return
+        asset = str(body.get("asset") or "")
+        period = int(body.get("period") or 60)
+        key = f"{asset}_{period}"
+        future = self._pending.get(key)
+        if future is None or future.done():
+            # Resolve the first pending request if the server omitted asset metadata.
+            if self._pending:
+                key, future = next(iter(self._pending.items()))
+            else:
+                return
+        candles = parse_po_candles(body)
+        if candles and future is not None and not future.done():
+            future.set_result(candles)
+
+
+def parse_po_candles(body: dict[str, Any]) -> list[Candle]:
+    raw = body.get("candles") or body.get("data") or body.get("history") or []
+    candles: list[Candle] = []
+    if not isinstance(raw, list):
+        return candles
+    for item in raw:
+        candle = _parse_one_candle(item)
+        if candle:
+            candles.append(candle)
+    candles.sort(key=lambda c: c.ts)
+    return candles
+
+
+def _parse_one_candle(item: Any) -> Candle | None:
+    try:
+        if isinstance(item, dict):
+            return Candle(
+                ts=int(item.get("time") or item.get("timestamp") or 0),
+                open=float(item.get("open", 0)),
+                high=float(item.get("high", 0)),
+                low=float(item.get("low", 0)),
+                close=float(item.get("close", 0)),
+                volume=float(item.get("volume", 0) or 0),
+            )
+        if isinstance(item, (list, tuple)) and len(item) >= 5:
+            # Common wire format: [timestamp, open, close, high, low]
+            return Candle(
+                ts=int(item[0]),
+                open=float(item[1]),
+                close=float(item[2]),
+                high=float(item[3]),
+                low=float(item[4]),
+                volume=float(item[5]) if len(item) > 5 else 0.0,
+            )
+    except (TypeError, ValueError):
+        return None
+    return None
+
+
+def _normalize_ssid(ssid: str) -> str:
+    value = ssid.strip()
+    if value.startswith("42"):
+        return value
+    if value.startswith("["):
+        return "42" + value
+    auth = {"session": value, "isDemo": 1, "uid": 0, "platform": 1, "isFastHistory": True}
+    return "42" + json.dumps(["auth", auth])
+
+
+def _ssid_is_demo(ssid: str) -> bool:
+    return '"isDemo":0' not in ssid.replace(" ", "")
+
+
+def _as_text(message: Any) -> str:
+    if isinstance(message, bytes):
+        return message.decode("utf-8", errors="ignore")
+    return str(message)
+
+
+async def _connect_ws(url: str, ssl_context: ssl.SSLContext) -> Any:
+    kwargs = {"ssl": ssl_context, "open_timeout": 10, "max_size": 8 * 1024 * 1024}
+    try:
+        return await websockets.connect(url, additional_headers=HEADERS, **kwargs)
+    except TypeError:
+        return await websockets.connect(url, extra_headers=HEADERS, **kwargs)
