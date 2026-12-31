@@ -13,3 +13,4 @@ def test_candle_archive_roundtrip(tmp_path: Path) -> None:
     assert loaded is not None
     assert len(loaded.candles_1m) == 90
     assert loaded.candles_1m[-1].close == series.candles_1m[-1].close
+    assert archive.list_symbols() == ["EURUSD"]

@@ -64,6 +64,11 @@ class CandleArchive:
                 (series.symbol, series.symbol, keep),
             )
 
+    def list_symbols(self) -> list[str]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT DISTINCT symbol FROM candles ORDER BY symbol").fetchall()
+        return [str(row[0]) for row in rows]
+
     def load_series(self, symbol: str, limit: int = 500) -> PairSeries | None:
         with self._connect() as conn:
             rows = conn.execute(

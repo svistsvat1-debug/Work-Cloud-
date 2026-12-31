@@ -51,9 +51,11 @@ class PocketOptionQuotes:
         self._history_waiters: dict[str, asyncio.Future[list[Candle]]] = {}
         self._auth = asyncio.Event()
         self._assets_ready = asyncio.Event()
+        self._request_lock = asyncio.Lock()
         self._closed = False
         self.guest = not self.ssid
         self.assets: dict[str, dict[str, Any]] = {}
+        self.timed_out: set[str] = set()
 
     async def connect(self) -> None:
         self._closed = False
@@ -90,23 +92,34 @@ class PocketOptionQuotes:
         self._assets_ready = asyncio.Event()
         self.assets = {}
 
-    async def get_candles(self, asset: str, period: int = 60, timeout: float = 10.0) -> list[Candle]:
-        if self._ws is None:
-            raise ConnectionError("Pocket Option is not connected")
-        key = f"{asset}_{period}"
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future[list[Candle]] = loop.create_future()
-        self._pending[key] = future
-        payload = json.dumps(["changeSymbol", {"asset": asset, "period": period}])
-        await self._ws.send(f"42{payload}")
-        try:
-            candles = await asyncio.wait_for(future, timeout=timeout)
-        except asyncio.TimeoutError:
-            logger.warning("Pocket Option candle timeout for %s", asset)
-            return []
-        finally:
-            self._pending.pop(key, None)
-        return await self._fill_history(asset, period, candles, target=500)
+    async def get_candles(
+        self,
+        asset: str,
+        period: int = 60,
+        timeout: float = 6.0,
+        fill_history: bool = True,
+    ) -> list[Candle]:
+        async with self._request_lock:
+            if self._ws is None:
+                raise ConnectionError("Pocket Option is not connected")
+            key = f"{asset}_{period}"
+            loop = asyncio.get_running_loop()
+            future: asyncio.Future[list[Candle]] = loop.create_future()
+            self._pending[key] = future
+            payload = json.dumps(["changeSymbol", {"asset": asset, "period": period}])
+            try:
+                await asyncio.wait_for(self._ws.send(f"42{payload}"), timeout=timeout)
+                candles = await asyncio.wait_for(future, timeout=timeout)
+            except asyncio.TimeoutError:
+                logger.warning("Pocket Option candle timeout for %s", asset)
+                self.timed_out.add(asset)
+                return []
+            finally:
+                self._pending.pop(key, None)
+            self.timed_out.discard(asset)
+            if not fill_history:
+                return candles
+            return await self._fill_history(asset, period, candles, target=500)
 
     async def _handshake(self) -> None:
         assert self._ws is not None

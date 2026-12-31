@@ -15,8 +15,11 @@ def evaluate_direction(direction: str, entry: float, exit_price: float) -> str:
 
 async def settle_due_signals(journal: SignalJournal, quotes: QuoteService) -> list[dict]:
     settled: list[dict] = []
-    await quotes.refresh()
-    for row in journal.due_for_settlement():
+    due = journal.due_for_settlement()
+    if not due:
+        return settled
+    await quotes.refresh_symbols([str(row["symbol"]) for row in due if row["symbol"]])
+    for row in due:
         symbol = row["symbol"]
         entry = row["entry_price"]
         direction = row["direction"]

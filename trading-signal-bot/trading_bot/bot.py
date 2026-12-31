@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -105,8 +106,12 @@ async def cmd_start(message: Message) -> None:
 @router.message(F.text == "Отримати сигнал")
 async def cmd_signal(message: Message, app: BotApp) -> None:
     wait = await message.answer("Збираю котирування і фільтрую пари…")
-    signal = await app.pipeline.generate(chat_id=message.chat.id)
-    await wait.edit_text(signal.telegram_html())
+    try:
+        signal = await asyncio.wait_for(app.pipeline.generate(chat_id=message.chat.id), timeout=40)
+        await wait.edit_text(signal.telegram_html())
+    except Exception:
+        logger.exception("Signal request failed")
+        await wait.edit_text("Не вдалося зібрати сигнал. Спробуйте ще раз за хвилину.")
 
 
 @router.message(Command("history"))
@@ -226,7 +231,7 @@ async def run_bot(
     dp = Dispatcher()
     app = BotApp(settings, pipeline, quotes, journal, knowledge)
     app.setup(dp)
-    await quotes.start()
+    await quotes.start(wait=False)
     await app.start_jobs(bot)
     try:
         await dp.start_polling(bot)

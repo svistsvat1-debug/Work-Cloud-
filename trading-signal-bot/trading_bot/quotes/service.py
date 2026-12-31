@@ -27,14 +27,19 @@ class QuoteService:
         self._http: httpx.AsyncClient | None = None
         self._po: PocketOptionQuotes | None = None
         self._task: asyncio.Task[None] | None = None
+        self._refresh_lock = asyncio.Lock()
+        self._skip_until: dict[str, float] = {}
         self.active_source = "none"
         self.last_error = ""
 
-    async def start(self) -> None:
+    async def start(self, wait: bool = True) -> None:
         self._http = httpx.AsyncClient(follow_redirects=True)
         await self._restore_archive()
-        await self.refresh()
-        self._task = asyncio.create_task(self._loop())
+        if wait:
+            await self.refresh()
+            self._task = asyncio.create_task(self._loop())
+            return
+        self._task = asyncio.create_task(self._loop(immediate=True))
 
     async def stop(self) -> None:
         if self._task:
@@ -52,6 +57,19 @@ class QuoteService:
         return await self.store.snapshot()
 
     async def refresh(self) -> None:
+        async with self._refresh_lock:
+            await self._refresh_unlocked()
+
+    async def refresh_symbols(self, symbols: list[str]) -> None:
+        if self.settings.quote_source.lower().strip() != "pocket" or self._po is None:
+            return
+        for symbol in dict.fromkeys(symbol for symbol in symbols if symbol):
+            try:
+                await self._store_pocket_symbol(symbol, fill_history=False)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Pocket Option price refresh failed for %s: %s", symbol, exc)
+
+    async def _refresh_unlocked(self) -> None:
         source = self.settings.quote_source.lower().strip() or "auto"
         try:
             if source == "synthetic":
@@ -60,6 +78,14 @@ class QuoteService:
             if source == "pocket":
                 loaded = await self._load_pocket()
                 if not loaded:
+                    cached = await self.store.snapshot()
+                    if cached:
+                        logger.error(
+                            "Pocket Option refresh failed, keeping %s cached pairs: %s",
+                            len(cached),
+                            self.last_error,
+                        )
+                        return
                     await self.store.clear()
                     self.active_source = "pocket_unavailable"
                     logger.error("Pocket Option quotes unavailable: %s", self.last_error)
@@ -82,15 +108,19 @@ class QuoteService:
         except Exception as exc:  # noqa: BLE001
             self.last_error = str(exc)
             if source == "pocket":
-                await self.store.clear()
-                self.active_source = "pocket_unavailable"
+                cached = await self.store.snapshot()
+                if not cached:
+                    await self.store.clear()
+                    self.active_source = "pocket_unavailable"
                 logger.exception("Pocket Option quote refresh failed")
                 return
             logger.exception("Quote refresh failed, using synthetic fallback")
             await self._load_synthetic()
 
-    async def _loop(self) -> None:
+    async def _loop(self, immediate: bool = False) -> None:
         try:
+            if immediate:
+                await self.refresh()
             while True:
                 await asyncio.sleep(max(15, self.settings.quote_refresh_seconds))
                 await self.refresh()
@@ -182,27 +212,21 @@ class QuoteService:
             await self._po.wait_assets()
             symbols = self._po.ranked_symbols() or POCKET_PAIRS
             loaded = 0
+            now = asyncio.get_running_loop().time()
             for asset in symbols:
-                candles = await self._po.get_candles(asset, period=60)
-                if len(candles) < 80:
-                    cached = self.archive.load_series(asset, self.settings.candle_limit)
-                    if (
-                        cached
-                        and cached.source == "pocket_option"
-                        and len(cached.candles_1m) >= 80
-                    ):
-                        candles = cached.candles_1m
-                if len(candles) >= 80:
-                    meta = self._po.assets.get(asset) or {}
-                    series = PairSeries(
-                        symbol=asset,
-                        source="pocket_option",
-                        candles_1m=candles[-self.settings.candle_limit :],
-                        payout=float(meta["payout"]) if meta.get("payout") is not None else None,
+                if self._skip_until.get(asset, 0) > now:
+                    cached = await asyncio.to_thread(
+                        self.archive.load_series, asset, self.settings.candle_limit
                     )
-                    await self.store.upsert(series)
-                    self.archive.save_series(series, keep=max(self.settings.candle_limit, 1000))
+                    if cached and cached.source == "pocket_option" and len(cached.candles_1m) >= 80:
+                        await self.store.upsert(cached)
+                        loaded += 1
+                    continue
+                if await self._store_pocket_symbol(asset, fill_history=True):
                     loaded += 1
+                    self._skip_until.pop(asset, None)
+                elif asset in self._po.timed_out:
+                    self._skip_until[asset] = now + 600
             if loaded:
                 self.active_source = "pocket_option"
                 self.last_error = ""
@@ -218,11 +242,47 @@ class QuoteService:
                 self._po = None
             return False
 
+    async def _store_pocket_symbol(self, asset: str, fill_history: bool) -> bool:
+        if self._po is None:
+            return False
+        cached = await asyncio.to_thread(self.archive.load_series, asset, self.settings.candle_limit)
+        warm = bool(cached and cached.source == "pocket_option" and len(cached.candles_1m) >= 80)
+        candles = await self._po.get_candles(
+            asset,
+            period=60,
+            fill_history=fill_history and not warm,
+        )
+        if warm and cached is not None:
+            candles = self.store.merge_candles(cached.candles_1m, candles)
+        if len(candles) < 80:
+            return False
+        meta = self._po.assets.get(asset) or {}
+        payout = float(meta["payout"]) if meta.get("payout") is not None else None
+        if payout is None and cached is not None:
+            payout = cached.payout
+        series = PairSeries(
+            symbol=asset,
+            source="pocket_option",
+            candles_1m=candles[-self.settings.candle_limit :],
+            payout=payout,
+        )
+        await self.store.upsert(series)
+        await asyncio.to_thread(
+            self.archive.save_series,
+            series,
+            max(self.settings.candle_limit, 1000),
+        )
+        return True
 
     async def _restore_archive(self) -> None:
         restored = 0
-        for symbol in list(POCKET_LIVE_FX) + POCKET_PAIRS:
-            series = self.archive.load_series(symbol, self.settings.candle_limit)
+        symbols = await asyncio.to_thread(self.archive.list_symbols)
+        if not symbols:
+            symbols = list(POCKET_LIVE_FX) + POCKET_PAIRS
+        for symbol in symbols:
+            series = await asyncio.to_thread(
+                self.archive.load_series, symbol, self.settings.candle_limit
+            )
             if not series or len(series.candles_1m) < 80:
                 continue
             if self.settings.quote_source.lower().strip() == "pocket" and series.source != "pocket_option":
@@ -230,6 +290,8 @@ class QuoteService:
             await self.store.upsert(series)
             restored += 1
         if restored:
+            if self.settings.quote_source.lower().strip() == "pocket":
+                self.active_source = "pocket_option"
             logger.info("Restored %s pairs from candle archive", restored)
 
 
