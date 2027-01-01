@@ -31,6 +31,7 @@ export class SignalBot {
   #telegram; #gemini; #advisor; #analyst; #returns; #journal; #memory; #feed; #now; #log; #ownerId;
   #settings; #owner;
   #busy = false; // one search for a signal at a time
+  #waiting = null; // { chat, message }: a signal was asked for before there were candles to analyse
   #given = new Map(); // symbol -> when a technical signal on it was given: the next one will be about another pair
   #brokenSince = null;
   #alarmed = false;
@@ -66,6 +67,14 @@ export class SignalBot {
     await this.#tellReturns();
     if (this.#settings.auto) await this.#tellStrong();
     await this.#goodMorning();
+  }
+
+  /** Called every minute after new candles have been stored: whoever asked too early gets the signal now. */
+  async loaded() {
+    if (!this.#waiting || this.#busy || !this.#analyst.ready().length) return;
+    const { chat, message } = this.#waiting;
+    this.#waiting = null;
+    await this.#signal(chat, message);
   }
 
   /** Called instead of minute() when the quotes could not be had. */
@@ -202,16 +211,17 @@ export class SignalBot {
 
   // The signal
 
-  async #signal(chat) {
+  async #signal(chat, message = null) {
     if (this.#busy) return this.#telegram.send(chat, '⏳ Уже рахую, зачекай кілька секунд.');
     this.#busy = true;
     try {
-      const pairs = this.#analyst.ready(this.#settings.minPayout).length;
-      const message = await this.#telegram.send(chat, `🔎 Перевіряю ${pairs} ${say.plural(pairs, 'пару', 'пари', 'пар')} на п’яти таймфреймах…`);
-      const found = await this.#findReturn() ?? await this.#findSetup(text => this.#telegram.edit(chat, message, text));
+      const pairs = this.#analyst.ready(this.#settings.minPayout).length, early = !this.#analyst.ready().length;
+      const search = early ? '⏳ Я щойно запустився й завантажую свічки. Сигнал пришлю сам – за хвилину чи дві.' : `🔎 Перевіряю ${pairs} ${say.plural(pairs, 'пару', 'пари', 'пар')} на п’яти таймфреймах…`;
+      if (message) await this.#telegram.edit(chat, message, search); else message = await this.#telegram.send(chat, search);
+      const found = await this.#findReturn() ?? (early ? null : await this.#findSetup(text => this.#telegram.edit(chat, message, text)));
       if (!found) {
-        const reason = pairs ? 'Зараз жодна пара з потрібною виплатою не показує сетапу.' : 'Я щойно запустився й ще завантажую історію свічок.';
-        return await this.#telegram.edit(chat, message, `${reason} Спробуй за кілька хвилин.`, [[['🔁 Ще раз', 'signal'], ['📅 Розклад', 'plan']]]);
+        if (early) { this.#waiting = { chat, message }; return; }
+        return await this.#telegram.edit(chat, message, 'Зараз жодна пара з потрібною виплатою не показує сетапу. Спробуй за кілька хвилин.', [[['🔁 Ще раз', 'signal'], ['📅 Розклад', 'plan']]]);
       }
       const { candidate, opinion } = found;
       const signal = this.#writeDown(candidate, { message, ...(opinion ? { opinion } : {}) });

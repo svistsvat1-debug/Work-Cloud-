@@ -15,7 +15,7 @@ export const GOOD_PAYOUT = 70;
 const MAX_CURRENT = 90; // pairs refreshed every minute, the best payouts first; the rest of the limit is for the page
 const MAX_BACKGROUND = 100; // requests a minute for the record, on a connection that lives only as long as they last
 const FIRST_CANDLES = 300; // after the very first start every pair gets that many on all periods before anything deeper
-const FIRST_PAIRS = 20; // and these, the best payouts, before all others: with them the bot can analyse two minutes after the start
+const FIRST_PAIRS = [10, 20]; // and these, the best payouts, before all others: the first ten can be analysed seconds after the start
 const ANALYSED = [PERIODS.m1, PERIODS.m5, PERIODS.m15, PERIODS.h1, PERIODS.h4];
 const BACKLOG_MS = DAY; // how far back the record is completed after a start, as far as the broker still has the ticks
 const KEEP_MS = 30 * DAY; // ticks: up to 3 GB even if all 182 pairs are open; the free plan stores 5 GB
@@ -44,9 +44,6 @@ export class Recorder {
     const current = this.#feed.active().filter(asset => asset.payout >= GOOD_PAYOUT).slice(0, MAX_CURRENT).map(asset => asset.symbol);
     const failed = await this.#feed.refreshAll(current);
     if (failed.length) this.#log(`Не оновилися: ${failed.join(', ')}`);
-    // The broker's ticks seem to start anew once a day. Then the last ones of the old day can only be caught live.
-    const nextDayIn = this.#feed.historyFrom + DAY - this.#now();
-    await this.#feed.watch(nextDayIn > 0 && nextDayIn < MINUTE ? current : [], 'recorder');
   }
 
   /**
@@ -57,7 +54,7 @@ export class Recorder {
     const symbols = this.#feed.active().map(asset => asset.symbol);
     let left = MAX_BACKGROUND;
     try {
-      left -= await this.#book.load(symbols.slice(0, FIRST_PAIRS), left, FIRST_CANDLES, ANALYSED);
+      for (const count of FIRST_PAIRS) left -= await this.#book.load(symbols.slice(0, count), left, FIRST_CANDLES, ANALYSED);
       left -= await first(left).catch(error => { this.#log(`Відкладено: ${error.message}`); return left; });
       left -= await this.#book.load(symbols, left, FIRST_CANDLES);
       left -= await this.#saveBlocks(symbols, left);

@@ -10,16 +10,15 @@ import { Chart } from '../src/analysis/setups.js';
 import { FRAMES, learn } from '../src/analysis/technical.js';
 import { Link } from '../src/po/link.js';
 import { openNodeSocket } from '../src/po/sockets.js';
-import { Archive } from '../src/quotes/archive.js';
 import { mergeCandles } from '../src/quotes/candles.js';
 import { QuoteFeed } from '../src/quotes/feed.js';
 import { PERIODS, downloadCandles } from '../src/quotes/history.js';
-import { Recorder } from '../src/quotes/recorder.js';
 import { openStorage } from './sqlite.js';
 
 const HELP = `Готує дані, з якими бот починає роботу.
 
   npm run study -- walks            коли кожна OTC-пара востаннє поверталась до ринку → src/analysis/seed.js (кілька хвилин)
+  npm run study -- walks again      те саме, але ще раз уважно переглянути весь час від останніх повернень (чверть години)
   npm run study -- download         історія всіх пар для перевірки сетапів → data/study (півтори години, можна зупиняти)
   npm run study -- setups           як часто виграє кожен сетап на завантаженій історії → src/knowledge/measured.js`;
 
@@ -40,22 +39,32 @@ const command = commands[process.argv[2]];
 if (command) await command(); else console.log(HELP);
 process.exit(0);
 
-/** Lets the bot's own watch go through the history, then writes its state down. */
+/** Lets the bot's own watches go through the history, each through its share of the pairs, then writes their state down. */
 async function saveWalks() {
-  const sql = openStorage();
-  const feed = new QuoteFeed({ openSocket: openNodeSocket });
-  const watch = new ReturnWatch({ sql, feed, recorder: new Recorder({ feed, archive: new Archive(sql) }), seed: WALKS, log: text => console.log(`  ${text}`) });
-  await feed.start();
-  for (;;) {
-    const requests = await watch.catchUp(110);
-    feed.endBulk();
-    const { known, total } = watch.progress();
-    console.log(`Запитів: ${requests}, відомо пар: ${known} з ${total}`);
-    if (!requests) break;
-    await new Promise(resolve => setTimeout(resolve, 60_000));
-  }
-  const lines = [...feed.assets.keys()].sort().flatMap(symbol => {
-    const { last, price, near, move, until, close } = watch.walk(symbol);
+  const again = process.argv[3] === 'again';
+  const seed = Object.fromEntries(Object.entries(WALKS).map(([symbol, [last, price, near, move, until, close]]) =>
+    [symbol, again && until > last + 3 * DAY ? [last, price, 0, move, last + 3 * DAY, close] : [last, price, near, move, until, close]]));
+  const watchOf = new Map();
+  await Promise.all(Array.from({ length: again ? 5 : 1 }, async (_, part, parts = again ? 5 : 1) => {
+    const feed = new QuoteFeed({ openSocket: openNodeSocket });
+    await feed.start();
+    const own = new Set([...feed.assets.keys()].sort().filter((_, i) => i % parts === part));
+    const share = { active: () => feed.active().filter(({ symbol }) => own.has(symbol)), assets: feed.assets, last: symbol => feed.last(symbol), client: options => feed.client(options) };
+    const watch = new ReturnWatch({ sql: openStorage(), feed: share, recorder: null, seed, log: text => console.log(`  ${text}`) });
+    own.forEach(symbol => watchOf.set(symbol, watch));
+    for (;;) {
+      const started = Date.now();
+      const requests = await watch.catchUp(110);
+      feed.endBulk();
+      const { known, total } = watch.progress();
+      console.log(`Запитів: ${requests}, відомо пар: ${known} з ${total}`);
+      if (known === total) break;
+      await new Promise(resolve => setTimeout(resolve, started + 61_000 - Date.now()));
+    }
+    feed.stop();
+  }));
+  const lines = [...watchOf.keys()].sort().flatMap(symbol => {
+    const { last, price, near, move, until, close } = watchOf.get(symbol).walk(symbol);
     return last ? [`  ${JSON.stringify(symbol)}: ${JSON.stringify([last, price, near, Number(move.toPrecision(4)), until, close])},`] : [];
   });
   await save('src/analysis/seed.js', `// When every OTC pair last returned to the real price: [last, price, near, move, until, close], see sync.js.

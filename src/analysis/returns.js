@@ -2,7 +2,7 @@
 // The state is carried on minute by minute and survives restarts; a gap is filled from the broker's history.
 
 import { PERIODS, downloadCandles } from '../quotes/history.js';
-import { LONGEST, follow, minutesOf, outlook, returnChance } from './sync.js';
+import { LONGEST, follow, minutesOf, outlook, returnChance, sharpen } from './sync.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -10,6 +10,7 @@ const DAY = 24 * HOUR;
 const LOOK_BACK = 200; // earlier minutes that show what an ordinary move of the pair is
 const NO_TICKS = 70 * MINUTE; // after this time without ticks the walk is carried on by candles, which see less
 const PAGE = 150; // candles in one answer of the broker
+const SHORT_PAGE = PAGE * PERIODS.s5 * 1000;
 const SHORTEST_EXPIRY = 4 * 3600; // a return is rare: only pairs with options of four hours are worth following
 const HEALTH_DAYS = 9;
 const REAL_PAGES = 3; // requests for the hours of one real pair over two weeks
@@ -78,17 +79,37 @@ export class ReturnWatch {
       const walk = this.#walks.get(symbol);
       const from = walk?.until ?? now - LONGEST - DAY;
       if (walk && now - from < 2 * HOUR) continue; // the quotes at hand are about to close this gap
-      const pages = Math.min(left, Math.ceil((now - 10 * MINUTE - from) / MINUTE / PAGE));
-      if (pages < 1) break;
+      if (left < 2) break;
+      // Half of the requests are kept for the closer look.
+      const begin = from - MINUTE; // one known minute more: a return shows itself as a move from the minute before
+      const pages = Math.min(Math.ceil(left / 2), Math.ceil((now - 10 * MINUTE - begin) / MINUTE / PAGE));
       left -= pages;
       const client = await this.#feed.client({ bulk: true });
-      const to = Math.min(now - 10 * MINUTE, from + pages * PAGE * MINUTE);
-      const candles = await downloadCandles(client, symbol, PERIODS.m1, from, to);
-      if (!candles.length) this.#save(symbol, { last: null, price: null, near: 0, move: 0, close: null, ...walk, until: to }); // closed all the time
-      else if (walk && candles.length < 20) this.#save(symbol, { ...walk, until: to });
-      else this.#carryOn(symbol, candles);
+      const to = Math.min(now - 10 * MINUTE, begin + pages * PAGE * MINUTE);
+      const minutes = await downloadCandles(client, symbol, PERIODS.m1, begin, to);
+      if (!minutes.length) { // closed all the time
+        this.#save(symbol, { last: null, price: null, near: 0, move: 0, close: null, ...walk, until: to });
+        continue;
+      }
+      const closer = await this.#lookCloser(client, symbol, minutes, left);
+      left -= closer.requests;
+      if (closer.minutes.length) this.#carryOn(symbol, closer.minutes, closer.minutes.length === minutes.length ? to : undefined);
     }
     return maxRequests - left;
+  }
+
+  /**
+   * Where the price was so close to the real one that candles of a minute could have hidden a return, candles of five
+   * seconds are asked. When the requests run out, the minutes after that are left for the next time.
+   */
+  async #lookCloser(client, symbol, minutes, maxRequests) {
+    const starts = [];
+    for (const t of follow(this.#walks.get(symbol) ?? null, minutes, this.#realPrices(symbol)).near) {
+      if (!(t < starts.at(-1) + SHORT_PAGE)) starts.push(t);
+    }
+    const pages = await Promise.all(starts.slice(0, maxRequests).map(from => downloadCandles(client, symbol, PERIODS.s5, from, from + SHORT_PAGE)));
+    const known = minutes.filter(({ t }) => !(t >= starts[maxRequests]));
+    return { minutes: sharpen(known, pages.flat()), requests: pages.length };
   }
 
   /**
@@ -96,8 +117,8 @@ export class ReturnWatch {
    * The quotes behind it may be up to two hours old (see `until`): before a signal the pair must be refreshed.
    */
   outlook(asset, duration, at = this.#now()) {
-    const walk = this.#walks.get(asset.symbol);
-    if (!walk?.last || this.#now() - walk.until > 2 * HOUR) return null;
+    const walk = this.#current(asset.symbol);
+    if (!walk) return null;
     const real = this.#realPrice(asset.symbol);
     if (real === undefined) return null; // the pair has a real price, but we do not know it yet
     const view = outlook(walk, { now: at, price: walk.close, real, duration });
@@ -107,8 +128,8 @@ export class ReturnWatch {
   /** Brings one pair up to this minute, so that a return of a moment ago cannot be overlooked. */
   async refresh(symbol) {
     await this.#feed.refresh(symbol);
-    const since = (this.#walks.get(symbol)?.until ?? Infinity) - MINUTE, { from } = this.#feed.memory(symbol);
-    const more = from > since && since < Infinity ? { ticks: await this.#recorder.ticks(symbol, since, from + MINUTE), from: since, until: from + MINUTE } : null;
+    const since = (this.#walks.get(symbol)?.until ?? 0) - MINUTE, { from } = this.#feed.memory(symbol);
+    const more = from > since && this.#now() - since < 2 * HOUR ? { ticks: await this.#recorder.ticks(symbol, since, from + MINUTE), from: since, until: from + MINUTE } : null;
     this.#carryAllOn([symbol], more);
   }
 
@@ -118,10 +139,16 @@ export class ReturnWatch {
     return { ...this.#walks.get(symbol), returns };
   }
 
-  /** How many pairs are followed already, out of how many. */
+  /** How many pairs are followed up to the present, out of how many. */
   progress() {
     const pairs = this.#pairs();
-    return { known: pairs.filter(({ symbol }) => this.#walks.get(symbol)?.last).length, total: pairs.length };
+    return { known: pairs.filter(({ symbol }) => this.#current(symbol)).length, total: pairs.length };
+  }
+
+  /** The walk of a pair, unless it is unknown or behind the time. */
+  #current(symbol) {
+    const walk = this.#walks.get(symbol);
+    return walk?.last && this.#now() - walk.until <= 2 * HOUR ? walk : null;
   }
 
   /**
@@ -150,9 +177,9 @@ export class ReturnWatch {
     return candles?.[0]?.t <= until && candles.at(-1).t >= until ? this.#carryOn(symbol, candles.filter(({ t }) => t >= until - LOOK_BACK * MINUTE)) : 0;
   }
 
-  #carryOn(symbol, candles) {
-    const known = this.#walks.get(symbol) ?? null;
-    const { walk, returns } = follow(known, candles, t => this.#realPrice(symbol, t) ?? null);
+  #carryOn(symbol, candles, until = 0) {
+    const { walk, returns } = follow(this.#walks.get(symbol) ?? null, candles, this.#realPrices(symbol));
+    walk.until = Math.max(walk.until, until);
     for (const { t, before, price, size } of returns) {
       this.#sql.exec('INSERT OR REPLACE INTO returns VALUES (?, ?, ?, ?, ?)', symbol, t, before, price, size);
       this.#log(`${symbol}: повернення до ринкової ціни ${before} → ${price}`);
@@ -175,16 +202,16 @@ export class ReturnWatch {
     this.#sql.exec('INSERT INTO return_days VALUES (?, ?, ?) ON CONFLICT (day) DO UPDATE SET expected = expected + excluded.expected, seen = seen + excluded.seen', Math.floor(this.#now() / DAY), expected, seen);
   }
 
+  #realPrices(symbol) { return t => this.#realPrice(symbol, t) ?? null; }
+
   /** Price of the same pair in the real market, null when it does not exist there, undefined while we do not know it. */
   #realPrice(symbol, t = Infinity) {
     const real = symbol.replace(/_otc$/, '');
     if (!this.#feed.assets.has(real)) return null;
     const [at, price] = this.#feed.last(real) ?? [];
     if (at > this.#now() - 5 * MINUTE && t > at - HOUR) return price;
-    const candles = this.#real.get(real)?.candles ?? [];
-    let i = candles.length - 1;
-    while (i > 0 && candles[i].t + HOUR > t) i--;
-    return candles[i]?.c;
+    const hour = this.#real.get(real)?.candles.findLast(candle => candle.t <= t);
+    return hour && hour.o + (hour.c - hour.o) * Math.min(1, (t - hour.t) / HOUR); // somewhere on the way from its open to its close
   }
 
   /**

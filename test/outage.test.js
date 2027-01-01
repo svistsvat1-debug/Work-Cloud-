@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openStorage } from '../cli/sqlite.js';
+import { BLOCK_MS } from '../src/quotes/archive.js';
 import { depthOf } from '../src/quotes/book.js';
 import { PERIODS } from '../src/quotes/history.js';
 import { assertLastCandles, startBot } from './bot.js';
@@ -67,39 +68,32 @@ test('після доби простою бот сам повертає всі �
   assert.deepEqual([...first.problems, ...second.problems], []);
 });
 
-test('о 23:00 UTC брокер забуває всі тіки, а бот не губить жодного', async () => {
-  mock.timers.reset();
-  startClock(Date.UTC(2027, 0, 1, 22, 20, 20));
-  const midnight = Date.UTC(2027, 0, 1, 23);
-  const broker = new FakeBroker({ pairs: { ...PAIRS, GBPUSD_otc: 91 } });
-  broker.quiet = (t, symbol) => symbol === 'EURUSD_otc' && t >= midnight && t < midnight + SECOND; // its last live tick is still from the old day
+test('брокер забуває тіки година за годиною, а бот не губить жодного', async () => {
+  const broker = new FakeBroker({ pairs: PAIRS });
   const bot = startBot(broker);
-  const lastBlock = [midnight - 30 * MINUTE, midnight];
-  await bot.run(midnight);
-  await pass(midnight + 200 - Date.now()); // the bot does not know about it yet
-  await assert.rejects(during(bot.recorder.ticks('TNDUSD_otc', ...lastBlock)), RangeError);
-  await pass(midnight + 600 - Date.now());
-  await assertLastCandles(bot, broker, 'EURUSD_otc', PERIODS.m1, 300); // no new tick of its own yet, but others have come
-  for (let minute = 0; minute < 13; minute++) {
-    await bot.run(midnight + minute * MINUTE + 3 * SECOND);
-    for (const periodS of [PERIODS.s5, PERIODS.s30, PERIODS.m1, PERIODS.m5, PERIODS.h1]) await assertLastCandles(bot, broker, 'EURUSD_otc', periodS, 300);
+  await bot.run(START + 5 * MINUTE);
+  const first = broker.forgottenUntil;
+  await bot.run(START + 65 * MINUTE);
+  assert.equal(broker.forgottenUntil, first + HOUR);
+  const until = Math.floor((Date.now() - MINUTE) / BLOCK_MS) * BLOCK_MS;
+  for (const symbol of broker.symbols) {
+    assertSameTicks(bot.archive.ticks(symbol, 0, until), broker.ticks(first, until - 1, symbol), symbol);
+    assertSameTicks(await bot.recorder.ticks(symbol, first, first + 90 * MINUTE), broker.ticks(first, first + 90 * MINUTE - 1, symbol), 'забуте брокером – з архіву');
+    await assert.rejects(bot.recorder.ticks(symbol, first - HOUR, first), RangeError);
   }
-  assertSameTicks(bot.archive.ticks('EURUSD_otc', ...lastBlock), broker.ticks(lastBlock[0], lastBlock[1] - 1), 'останні пів години доби');
-  // The pair that pays little has lost that half-hour. It must not look like a closed market, and the candles are whole again.
-  assert.ok(!bot.archive.blocks('TNDUSD_otc', 0).includes(lastBlock[0]));
-  await assert.rejects(bot.recorder.ticks('TNDUSD_otc', ...lastBlock), RangeError);
-  for (const periodS of Object.values(PERIODS)) await assertLastCandles(bot, broker, 'TNDUSD_otc', periodS, 300);
-  assert.equal(broker.sockets.filter(socket => socket.isOpen).length, 1, 'наживо бот слухає лише останню хвилину доби');
   assert.deepEqual(bot.problems, []);
 });
 
 test('брокер забув тіки, поки бот їх завантажував: порожнє не записується як тихий ринок', async () => {
   mock.timers.reset();
-  const midnight = Date.UTC(2027, 0, 1, 23);
-  startClock(midnight - 500); // the border is still found in the past, the blocks are asked for after midnight
+  const border = Date.UTC(2027, 0, 1, 12, 30); // the moment when the hour from 17:00 to 18:00 is forgotten
+  startClock(border - 500); // the border is still found in the past, the blocks are asked for afterwards
   const broker = new FakeBroker({ pairs: { EURUSD_otc: 92 } });
+  const [before, after] = [broker.forgottenUntil, broker.forgottenUntil + HOUR];
   const bot = startBot(broker);
-  await bot.run(midnight + 3 * MINUTE);
-  assert.equal(bot.feed.historyFrom, midnight);
-  assert.deepEqual(bot.archive.blocks('EURUSD_otc', 0), []);
+  await bot.run(border + 3 * MINUTE);
+  assert.equal(broker.forgottenUntil, after);
+  assert.equal(bot.feed.historyFrom, after);
+  const blocks = bot.archive.blocks('EURUSD_otc', 0);
+  assert.ok(blocks.length > 30 && blocks.every(start => start >= after), `блоки від ${new Date(Math.min(...blocks)).toISOString()}, а забуто від ${new Date(before).toISOString()}`);
 });

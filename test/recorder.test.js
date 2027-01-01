@@ -22,6 +22,7 @@ test('наступний цикл: одразу після закриття хв
 test('архів збирає кожен тік: і все, що брокер мав до запуску, і після перезапуску; зайвих запитів немає', async () => {
   const broker = new FakeBroker({ pairs: { EURUSD_otc: 92, GBPUSD_otc: 91, TNDUSD_otc: 40 } });
   const sql = openStorage();
+  const from = broker.forgottenUntil;
   const first = startBot(broker, sql);
   await first.run(START + 65 * MINUTE);
   first.feed.stop();
@@ -30,7 +31,7 @@ test('архів збирає кожен тік: і все, що брокер м
   const second = startBot(broker, sql);
   await second.run(START + 2.2 * HOUR);
 
-  const from = broker.forgottenUntil, to = START + 2 * HOUR, now = Date.now() - 2000;
+  const to = START + 2 * HOUR, now = Date.now() - 2000;
   for (const symbol of broker.symbols) {
     assertSameTicks(second.archive.ticks(symbol, 0, to - 30 * MINUTE), broker.ticks(from, to - 30 * MINUTE - 1), symbol);
     assertSameTicks(await during(second.recorder.ticks(symbol, START, now)), broker.ticks(START, now - 1), 'архів разом зі свіжими тіками');

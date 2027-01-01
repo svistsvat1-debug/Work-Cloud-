@@ -63,6 +63,7 @@ export class Bot {
   /** The rest of the minute: downloads what is missing, stores what is finished, learns. */
   async work() {
     await this.recorder.record(limit => this.returns.catchUp(limit));
+    await this.#talk?.loaded();
     await this.#teacher.step();
   }
 

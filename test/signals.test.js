@@ -127,6 +127,25 @@ test('кнопки: час, налаштування, правила; вибір
   assert.equal(start({ broker, sql }).bot.memory.recall('settings').minChance, 0.65);
 });
 
+test('про сигнал попросили одразу після запуску: він приходить сам, щойно є свічки', async () => {
+  const broker = new FakeBroker({ pairs: PAIRS });
+  broker.ignores = ({ period }) => period > 1; // ticks arrive, candles do not
+  const { telegram, cycle, run } = start({ broker });
+  await cycle();
+  telegram.write('/start');
+  await pass(500);
+  telegram.write('📈 Сигнал');
+  await pass(500);
+  const { last } = telegram;
+  assert.match(last.text, /Сигнал пришлю сам/);
+  await run(WEDNESDAY + 2 * MINUTE);
+  assert.match(last.text, /Сигнал пришлю сам/);
+  broker.ignores = () => false;
+  await run(WEDNESDAY + 5 * MINUTE);
+  assert.match(last.text, /⚪️ <b>|не показує сетапу/);
+  assert.equal(telegram.last, last, 'відповідь у тому самому повідомленні');
+});
+
 test('кнопка «Сигнал» завжди відповідає, розбір пари працює', async () => {
   const { telegram, cycle, run, bot } = start({ broker: new FakeBroker({ pairs: PAIRS }) });
   await cycle();

@@ -105,7 +105,7 @@ export const returnedText = (signal, asset, { price: after }) => `⚡️ ${title
 
 export function planText(plan, { zone, now, minChance, progress }) {
   const head = `📅 <b>Найближчі сильні моменти</b> (від ${percent(minChance)})`;
-  if (progress.known < progress.total / 2) return `${head}\n\nЩе збираю історію пар: готово ${progress.known} з ${progress.total}. Спробуй за пів години.`;
+  if (progress.known < progress.total / 2) return `${head}\n\nЩе збираю історію пар: готово ${progress.known} з ${progress.total}. Спробуй за кілька хвилин.`;
   if (!plan.length) return `${head}\n\nНайближчими днями таких немає. Можна знизити поріг у налаштуваннях.`;
   const days = new Map();
   for (const item of plan) days.set(date(item.at, zone), [...(days.get(date(item.at, zone)) ?? []), item]);

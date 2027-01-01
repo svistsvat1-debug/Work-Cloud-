@@ -51,8 +51,8 @@ export class FakeBroker {
     return out;
   }
 
-  /** All older ticks are forgotten every night at 23:00 UTC. */
-  get forgottenUntil() { return Math.floor((Date.now() + HOUR) / DAY) * DAY - HOUR; }
+  /** All older ticks are forgotten: an hour of them in the middle of every hour. */
+  get forgottenUntil() { return Math.floor((Date.now() - 18.5 * HOUR) / HOUR) * HOUR; }
 
   /** What one request for ticks returns: whole seconds strictly between its two ends. */
   tickPage(before, seconds, symbol) {

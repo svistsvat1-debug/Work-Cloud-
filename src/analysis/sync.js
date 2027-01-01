@@ -20,10 +20,12 @@ const WEEK_START = 4 * DAY - 2 * 3_600_000; // trading weeks begin on Sunday at 
 export const LONGEST = LATEST + PAUSE;
 /**
  * How many ordinary minutes a move must measure to be a return. A return happens within a single tick, and among ten
- * million ordinary ticks none moved the price by a whole minute. A candle hides everything that is not much larger than itself.
- * What is smaller could have been missed, so the time spent that close to the real price is counted: see `near`.
+ * million ordinary ticks none moved the price by a whole minute. Candles hide everything that is not much larger than
+ * themselves, those of five seconds (`short`) less than those of a minute. What is hidden could have been missed,
+ * so the time spent that close to the real price is counted: see `near`.
  */
-const JUMP = { tick: 1.2, candle: 6 };
+const JUMP = { tick: 1.2, short: 2.2, candle: 6 };
+const SHORT = 5000;
 /** The ordinary minute is the average of about this many last ones: some pairs become several times livelier within hours. */
 const MEMORY = 720;
 
@@ -81,25 +83,36 @@ export function findReturns(candles, { periodMs = MINUTE, usual = null } = {}) {
 }
 
 /**
- * Minutes built from ticks. Each tells its largest single tick: `jump`, as a share of the price, and `landed`, the price
- * right after it; and `calm`: how much all the other ticks would move an ordinary minute. A minute with a hole in the
- * quotes has no jump (NaN): nobody knows what happened inside the hole.
+ * Minutes built from ticks. Each knows its largest single tick: `jump`, as a share of the price, and `landed`, the price
+ * right after it; `calm`: how much all the other ticks would move an ordinary minute; and `limit`: how many ordinary
+ * minutes such a jump must measure to be a return. In a minute with a hole in the quotes anything could have happened, so its jump is NaN.
  * @param {[number, number][]} ticks ordered
  */
 export function minutesOf(ticks, range) {
-  const known = new Map();
-  for (let i = 1; i < ticks.length; i++) {
-    const minute = candleStart(ticks[i][0], MINUTE);
-    const move = ticks[i][0] - ticks[i - 1][0] > MAX_STEP_MS ? NaN : Math.abs(Math.log(ticks[i][1] / ticks[i - 1][1]));
-    const one = known.get(minute) ?? { jump: 0, landed: ticks[i][1], squares: 0 };
+  const steps = stepsOf(ticks, MAX_STEP_MS, JUMP.tick);
+  return buildCandles(ticks, MINUTE, range).closed.map(candle => ({ ...candle, ...steps.get(candle.t) }));
+}
+
+/** Adds the same knowledge to candles of a minute, for the time that is covered by candles of five seconds. */
+export function sharpen(minutes, short) {
+  const prices = new Map([...minutes.map(({ t, c }) => [t + MINUTE - 1, c]), ...short.map(({ t, c }) => [t + SHORT - 1, c])]);
+  const steps = stepsOf([...prices].sort(([a], [b]) => a - b), SHORT, JUMP.short);
+  return minutes.map(candle => ({ ...candle, ...steps.get(candle.t) }));
+}
+
+function stepsOf(prices, longest, limit) {
+  const minutes = new Map();
+  for (let i = 1; i < prices.length; i++) {
+    const [t, price] = prices[i], [before, previous] = prices[i - 1];
+    const minute = candleStart(t, MINUTE);
+    const move = t - before > longest ? NaN : Math.abs(Math.log(price / previous));
+    const one = minutes.get(minute) ?? { jump: 0, landed: price, squares: 0 };
     one.squares += move ** 2;
-    if (!(move <= one.jump)) Object.assign(one, { jump: Number.isNaN(one.jump) ? NaN : move, landed: ticks[i][1] });
-    known.set(minute, one);
+    if (!(move <= one.jump)) Object.assign(one, { jump: Number.isNaN(one.jump) ? NaN : move, landed: price });
+    minutes.set(minute, one);
   }
-  return buildCandles(ticks, MINUTE, range).closed.map(candle => {
-    const { jump, landed, squares } = known.get(candle.t) ?? { jump: NaN };
-    return { ...candle, jump, landed, calm: Math.sqrt(Math.max(0, squares - jump ** 2)) };
-  });
+  for (const [minute, { jump, landed, squares }] of minutes) minutes.set(minute, { jump, landed, calm: Math.sqrt(Math.max(0, squares - jump ** 2)), limit });
+  return minutes;
 }
 
 /** Standard deviation of an ordinary candle (as a share of the price), estimated so that a few huge ones do not disturb it. */
@@ -111,10 +124,10 @@ const median = values => values.sort()[values.length >> 1];
 /**
  * Follows one walk through new candles of a minute and returns its state afterwards.
  * @param {object | null} walk { last, price, near, move, until, close }; last is null while no return has been seen yet
- * @param {object[]} candles closed minutes in order, with `jump` if they come from minutesOf(); the ones before walk.until
+ * @param {object[]} candles closed minutes in order, best of all from minutesOf() or sharpen(); the ones before walk.until
  *   only show what an ordinary move is
  * @param {(t: number) => number | null} realPrice what the pair costs in the real market, null when it does not exist there
- * @returns {{ walk: object, returns: object[] }}
+ * @returns {{ walk: object, returns: object[], near: number[] }} near: the minutes in which a return could have gone unnoticed
  */
 export function follow(walk, candles, realPrice = () => null) {
   const since = walk?.until ?? candles[0].t;
@@ -122,24 +135,25 @@ export function follow(walk, candles, realPrice = () => null) {
   const next = { last: null, price: null, near: 0, move: 0, close: null, ...walk };
   if (enough || !next.move) next.move = usualMove(candles.slice(-1440));
   const seen = new Map(findReturns(candles, { usual: enough ? null : next.move }).map(found => [found.t, found]));
-  const returns = [];
-  candles.forEach(({ t, o, c, jump, landed, calm }, i) => {
+  const returns = [], near = [];
+  candles.forEach(({ t, o, c, jump, landed, calm, limit }, i) => {
     if (t < since) return;
-    const sure = jump >= 0; // every tick of this minute is known
+    const sure = jump >= 0; // the steps inside this minute are known
     const ordinary = sure ? Math.max(next.move, calm) : next.move;
     const size = jump / ordinary;
-    const found = sure ? size > JUMP.tick && { t, before: candles[i - 1]?.c ?? o, price: landed, size } : seen.get(t);
+    const found = sure ? size > limit && { t, before: candles[i - 1]?.c ?? o, price: landed, size } : seen.get(t);
     if (found) {
       returns.push(found);
       Object.assign(next, { last: t + MINUTE / 2, price: found.price, near: 0 });
-    } else if (next.last !== null && t - next.last > SOONEST && Math.abs(Math.log((realPrice(t) ?? next.price) / c)) < (sure ? JUMP.tick : JUMP.candle) * ordinary) {
+    } else if (next.last !== null && t - next.last > SOONEST && Math.abs(Math.log((realPrice(t) ?? next.price) / c)) < (sure ? limit : JUMP.candle) * ordinary) {
       next.near++;
+      near.push(t);
     }
     if (sure) next.move = Math.sqrt(next.move ** 2 + (calm ** 2 - next.move ** 2) / MEMORY);
     next.until = t + MINUTE;
     next.close = c;
   });
-  return { walk: next, returns };
+  return { walk: next, returns, near };
 }
 
 /**

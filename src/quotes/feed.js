@@ -31,7 +31,6 @@ export class QuoteFeed {
   #history; // requests and payouts
   #stream = null; // live ticks; the server cannot unsubscribe, so it has a connection of its own
   #bulk = null; // long downloads, opened when there is something to download
-  #wishes = new Map(); // who -> the pairs they want live
   #watched = new Set();
   #pairs = new Map();
   #streamEpoch = 0; // grows each time the stream breaks
@@ -109,8 +108,8 @@ export class QuoteFeed {
   }
 
   /**
-   * The broker forgets the raw ticks of all pairs at once: on 01.01.2027 it had every one since 23:00:00 UTC and none
-   * before. What it has forgotten looks just like a closed market, so we must always know since when it remembers.
+   * The broker keeps the raw ticks of about the last 19 hours and forgets them by the hour, those of all pairs at once.
+   * What it has forgotten looks just like a closed market, so we must always know since when it remembers.
    */
   async checkHistory() {
     let kept = this.#now();
@@ -156,10 +155,9 @@ export class QuoteFeed {
     return symbols.filter((_, i) => results[i].status === 'rejected');
   }
 
-  /** Switches the live stream to these pairs and to those that others have wished for. An empty list withdraws the wish. */
-  async watch(symbols, who = 'page') {
-    this.#wishes.set(who, symbols);
-    const wanted = new Set([...this.#wishes.values()].flat());
+  /** Switches the live stream to these pairs; an empty list ends it. */
+  async watch(symbols) {
+    const wanted = new Set(symbols);
     const mustDrop = [...this.#watched].some(symbol => !wanted.has(symbol));
     const added = [...wanted].filter(symbol => !this.#watched.has(symbol));
     this.#watched = wanted;
