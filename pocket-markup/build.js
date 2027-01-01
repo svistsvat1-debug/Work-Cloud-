@@ -2,6 +2,7 @@
 const fs = require('fs'), path = require('path');
 const version = require('./package.json').version;
 const read = (f) => fs.readFileSync(path.join(__dirname, 'src', f), 'utf8');
+const URL = 'https://raw.githubusercontent.com/svistsvat1-debug/Work-Cloud-/claude/funny-shannon-ikrhj0/pocket-markup/dist/pocket-markup.user.js';
 const head = `// ==UserScript==
 // @name         Авторазметка Pocket Option
 // @description  FVG, ордер-блоки, уровни, трендовый канал и свечные паттерны поверх графика
@@ -10,6 +11,8 @@ const head = `// ==UserScript==
 // @match        *://*.pocketoption.com/*
 // @match        *://po.trade/*
 // @match        *://*.po.trade/*
+// @updateURL    ${URL}
+// @downloadURL  ${URL}
 // @run-at       document-end
 // @inject-into  page
 // @grant        none

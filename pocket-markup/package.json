@@ -1,6 +1,6 @@
 {
   "name": "pocket-markup",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Авторозмітка поверх графіка Pocket Option (userscript для Safari на iPhone)",
   "scripts": { "build": "node build.js", "test": "node --test" }

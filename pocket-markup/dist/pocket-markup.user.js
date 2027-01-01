@@ -1,11 +1,13 @@
 // ==UserScript==
 // @name         Авторазметка Pocket Option
 // @description  FVG, ордер-блоки, уровни, трендовый канал и свечные паттерны поверх графика
-// @version      1.0.0
+// @version      1.1.0
 // @match        *://pocketoption.com/*
 // @match        *://*.pocketoption.com/*
 // @match        *://po.trade/*
 // @match        *://*.po.trade/*
+// @updateURL    https://raw.githubusercontent.com/svistsvat1-debug/Work-Cloud-/claude/funny-shannon-ikrhj0/pocket-markup/dist/pocket-markup.user.js
+// @downloadURL  https://raw.githubusercontent.com/svistsvat1-debug/Work-Cloud-/claude/funny-shannon-ikrhj0/pocket-markup/dist/pocket-markup.user.js
 // @run-at       document-end
 // @inject-into  page
 // @grant        none
@@ -563,12 +565,12 @@ const module = undefined;
   if (window.__pocketMarkup) return;
 
   const { Engine, lineAt } = window.PMEngine || PMEngine;
-  const VERSION = '1.0.0';
+  const VERSION = '1.1.0';
 
   /* ---------- налаштування ---------- */
 
-  const DEF = { on: true, fvg: true, ob: true, levels: true, channel: true, structure: true, patterns: 'zone', shapes: true, signals: true, exp: 0, minPower: 1 };
-  const KEY = 'pocket-markup';
+  const DEF = { on: true, fvg: true, ob: true, levels: true, channel: true, structure: false, patterns: 'all', shapes: false, signals: true, exp: 0, minPower: 1 };
+  const KEY = 'pocket-markup-2';
   let cfg = Object.assign({}, DEF);
   try { Object.assign(cfg, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { /* приватний режим */ }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) { /* приватний режим */ } };
@@ -578,6 +580,7 @@ const module = undefined;
     level: '#f2cf63', channel: '#b79bff', marker: '#ffffff', muted: '#8fa0b8', bg: 'rgba(14,18,28,.92)',
   };
   const FONT = '600 10px -apple-system, "SF Pro Text", "Noto Sans", sans-serif';
+  const FONT_P = '600 11px -apple-system, "SF Pro Text", "Noto Sans", sans-serif';
   const FONT_B = '700 12px -apple-system, "SF Pro Text", "Noto Sans", sans-serif';
 
   const rgba = (hex, a) => {
@@ -804,14 +807,16 @@ const module = undefined;
     const el = plot.currentElement;
     const now = feed ? feed.lastT + Math.min(2, (performance.now() - feed.seen) / 1000) : 0;
     const left = banner && feed ? Math.ceil(banner.t + banner.exp - now) : 0;
-    const s = f ? `${plot.shift}|${plot.secondWidth}|${el.minVal}|${el.maxVal}|${el.bottomMarginPixels}|${left}` : `off${note}`;
+    // «входити зараз» показуємо лише перші секунди після дотику, далі лишається тільки лінія входу
+    const fresh = left > 0 && now - banner.t < Math.min(30, Math.max(5, feed.P * 0.1));
+    const s = f ? `${plot.shift}|${plot.secondWidth}|${el.minVal}|${el.maxVal}|${el.bottomMarginPixels}|${left > 0}|${fresh}` : `off${note}`;
     if (!dirty && s === sig) return;
     sig = s; dirty = false;
 
     const t0 = performance.now();
     g.setTransform(DPR, 0, 0, DPR, 0, 0);
     g.clearRect(0, 0, W, H);
-    updateChip(f, left);
+    updateChip(f, fresh);
     if (!f) return;
 
     const P = f.P, c = eng.c, n = c.length;
@@ -836,16 +841,15 @@ const module = undefined;
     g.save();
     g.beginPath(); g.rect(0, 0, W, floor); g.clip();
     g.font = FONT; g.textBaseline = 'middle';
-    const marks = cfg.signals ? signalMarks(view, taken, left) : [];
-    if (cfg.channel) drawChannel(view, taken);
+    const entry = cfg.signals && left > 0 ? placeEntry(view, taken, fresh) : null;
+    if (cfg.channel) drawChannel(view);
     if (cfg.levels) drawLevels(view);
     const zones = drawZones(view);
     if (cfg.shapes) drawShapes(view, taken);
-    if (cfg.patterns !== 'off') drawPatterns(view, taken);
-    labelZones(view, zones, taken);
-    if (cfg.levels) labelLevels(view, taken);
+    if (cfg.patterns !== 'off') drawPattern(view, taken, entry);
+    labelZones(view, entry ? zones.filter((q) => q.z !== banner.zone) : zones, taken);
     if (cfg.structure) drawStructure(view, taken);
-    drawMarks(marks);
+    if (entry) drawEntry(entry);
     g.restore();
     perf.draw = performance.now() - t0;
   }
@@ -882,16 +886,18 @@ const module = undefined;
     g.font = opt.font || FONT;
     const w = g.measureText(text).width + 10, h = opt.h || 15;
     let best = null, cost = Infinity;
-    spots.forEach(([x0, y0], k) => {
+    spots.forEach(([x0, y0, extra], k) => {
       const q = { x: Math.max(3, Math.min(x0, taken.right - w)), y: y0, w, h };
       if (y0 < 2 || y0 + h > taken.floor || !free(taken, q)) return;
-      const c = hides(taken.candles, q) + k * 12 + Math.abs(q.x - x0) * 2;
+      const c = hides(taken.candles, q) + (extra === undefined ? k * 12 : extra) + Math.abs(q.x - x0) * 2;
       if (c < cost) { cost = c; best = q; }
     });
     if (!best || cost > (opt.max || Infinity)) return null;
     taken.push(best);
-    g.fillStyle = C.bg; box(best.x, best.y, w, h, 4); g.fill();
-    g.fillStyle = color; g.textAlign = 'left'; g.fillText(text, best.x + 5, best.y + h / 2 + 0.5);
+    g.textAlign = 'left';
+    if (opt.bare) { g.lineWidth = 3; g.lineJoin = 'round'; g.strokeStyle = 'rgba(14,18,28,.7)'; g.strokeText(text, best.x + 5, best.y + h / 2 + 0.5); }
+    else { g.fillStyle = C.bg; box(best.x, best.y, w, h, 4); g.fill(); }
+    g.fillStyle = color; g.fillText(text, best.x + 5, best.y + h / 2 + 0.5);
     return best;
   }
 
@@ -905,35 +911,9 @@ const module = undefined;
     return s;
   }
 
-  /* обводка маркером строго по тілах свічок: один східчастий контур на весь патерн, тіні не входять */
-  function marker(cols, color, dashed, strong, step) {
-    const k = step < 12 ? 0.7 : 1; // на дрібному масштабі маркер тонший
-    const pts = [];
-    for (const c of cols) pts.push([c.x0, c.y0], [c.x1, c.y0]);
-    for (const c of cols.slice().reverse()) pts.push([c.x1, c.y1], [c.x0, c.y1]);
-    const path = (d) => {
-      const at = (i) => pts[(i + pts.length) % pts.length], m = (p, q) => [(p[0] + q[0]) / 2 + d, (p[1] + q[1]) / 2 - d];
-      g.beginPath();
-      g.moveTo(...m(at(-1), at(0)));
-      pts.forEach((p, i) => {
-        const a = at(i - 1), b = at(i + 1), r = Math.min(4, Math.hypot(p[0] - a[0], p[1] - a[1]) / 2, Math.hypot(b[0] - p[0], b[1] - p[1]) / 2);
-        if (r > 0.3) g.arcTo(p[0] + d, p[1] - d, m(p, b)[0], m(p, b)[1], r); else g.lineTo(p[0] + d, p[1] - d);
-      });
-      g.closePath();
-    };
-    g.save();
-    g.lineJoin = g.lineCap = 'round';
-    g.setLineDash(dashed ? [4, 4] : []);
-    if (strong) { g.shadowColor = rgba(color, 0.5); g.shadowBlur = 5; }
-    g.strokeStyle = rgba(color, strong ? 1 : 0.5); g.lineWidth = (strong ? 2 : 1.2) * k;
-    path(0); g.stroke();
-    if (strong && !dashed) { g.shadowBlur = 0; g.strokeStyle = rgba(color, 0.3); g.lineWidth = 1.2 * k; path(1.1 * k); g.stroke(); }
-    g.restore();
-  }
-
   /* ---------- шари ---------- */
 
-  function drawChannel(v, taken) {
+  function drawChannel(v) {
     const ch = eng.channel;
     if (!ch) return;
     const i0 = ch.from, i1 = v.n + Math.ceil((v.R - v.nowX) / (v.P * chart.plot.secondWidth));
@@ -941,38 +921,24 @@ const module = undefined;
     const y = (l, i, off) => v.Y(lineAt(l, i) + (off || 0));
     g.save();
     g.beginPath(); g.rect(0, 0, v.R, H); g.clip();
-    g.fillStyle = rgba(C.channel, 0.06);
-    g.beginPath(); g.moveTo(x0, y(ch.high, i0)); g.lineTo(x1, y(ch.high, i1)); g.lineTo(x1, y(ch.low, i1)); g.lineTo(x0, y(ch.low, i0)); g.fill();
     for (const [l, main] of [[ch.low, ch.dir > 0], [ch.high, ch.dir < 0]]) {
       // межа каналу: не тонка лінія, а зона, де чекаємо реакцію
-      g.fillStyle = rgba(C.channel, main ? 0.24 : 0.15);
+      g.fillStyle = rgba(C.channel, main ? 0.2 : 0.12);
       g.beginPath(); g.moveTo(x0, y(l, i0, ch.band)); g.lineTo(x1, y(l, i1, ch.band)); g.lineTo(x1, y(l, i1, -ch.band)); g.lineTo(x0, y(l, i0, -ch.band)); g.fill();
-      g.strokeStyle = rgba(C.channel, main ? 0.95 : 0.6); g.lineWidth = main ? 1.8 : 1.2;
+      g.strokeStyle = rgba(C.channel, main ? 0.8 : 0.45); g.lineWidth = main ? 1.4 : 1;
       g.beginPath(); g.moveTo(x0, y(l, i0)); g.lineTo(x1, y(l, i1)); g.stroke();
     }
-    g.setLineDash([2, 5]); g.strokeStyle = rgba(C.channel, 0.35); g.lineWidth = 1;
-    const mid = (i) => (y(ch.low, i) + y(ch.high, i)) / 2;
-    g.beginPath(); g.moveTo(x0, mid(i0)); g.lineTo(x1, mid(i1)); g.stroke();
     g.restore();
-    const ix = Math.max(i0, v.n - Math.round((v.nowX - 8) / (v.P * chart.plot.secondWidth)));
-    const l = ch.dir > 0 ? ch.low : ch.high, yy = y(l, ix) + (ch.dir > 0 ? 8 : -22);
-    label(ch.dir > 0 ? 'Тренд ↑' : 'Тренд ↓', C.channel, [[Math.max(6, v.X(v.tOf(ix))), yy], [Math.max(6, v.X(v.tOf(ix)) + 50), yy]], taken);
   }
 
-  /* по два рівні з кожного боку; рівні, що злипаються, не дублюємо */
+  /* найближчий рівень з кожного боку */
   function nearLevels(v) {
-    const p = v.f.price, gap = 0.8 * eng.atrNow(), out = [];
-    for (const side of [1, -1]) {
-      const list = eng.levels.filter((l) => (l.p >= p ? 1 : -1) === side).sort((x, y) => Math.abs(x.p - p) - Math.abs(y.p - p));
-      let k = 0;
-      for (const l of list) if (k < 2 && !out.some((q) => Math.abs(q.l.p - l.p) < gap)) { out.push({ l, side, first: !k }); k++; }
-    }
-    return out;
+    const p = v.f.price, near = (up) => eng.levels.filter((l) => (l.p >= p) === up).sort((x, y) => Math.abs(x.p - p) - Math.abs(y.p - p))[0];
+    return [near(true), near(false)].filter(Boolean);
   }
 
   function drawLevels(v) {
-    v.levels = nearLevels(v);
-    for (const { l } of v.levels) {
+    for (const l of nearLevels(v)) {
       const x0 = Math.max(0, v.X(l.t0)), y0 = v.Y(l.hi), y1 = v.Y(l.lo), ym = v.Y(l.p);
       if (y1 < 0 || y0 > v.floor || x0 > v.R) continue;
       const power = Math.min(1, (l.n - 1) / 4 + (l.vol > 1.3 ? 0.25 : 0));
@@ -980,34 +946,17 @@ const module = undefined;
       g.strokeStyle = rgba(C.level, 0.4 + 0.5 * power); g.lineWidth = 1 + 0.6 * power; g.setLineDash(l.n >= 3 ? [] : [6, 4]);
       g.beginPath(); g.moveTo(x0, ym); g.lineTo(v.R, ym); g.stroke(); g.setLineDash([]);
     }
-    v.poc = null;
-    if (!eng.poc) return;
-    const y = v.Y(eng.poc.p);
-    if (y < 0 || y > v.floor || v.levels.some(({ l }) => Math.abs(v.Y(l.p) - y) < 10)) return;
-    v.poc = y;
-    g.strokeStyle = 'rgba(255,255,255,.3)'; g.lineWidth = 2.4; g.setLineDash([1, 6]); g.lineCap = 'round';
-    g.beginPath(); g.moveTo(0, y); g.lineTo(v.R, y); g.stroke(); g.setLineDash([]); g.lineCap = 'butt';
-  }
-
-  const along = (v, y, h) => [6, 70, 130, 190].reduce((a, x) => a.concat([[x, y - h - 2], [x, y + 2]]), []);
-
-  function labelLevels(v, taken) {
-    for (const { l, side } of v.levels) {
-      const y = v.Y(l.p);
-      if (y > 0 && y < v.floor) label(`${side > 0 ? 'Сопротивление' : 'Поддержка'} ×${l.n}${l.vol > 1.3 ? ' · объём' : ''}`, C.level, along(v, y, 15), taken, { max: 90 });
-    }
-    if (v.poc !== null) label('Макс. объём', '#cfd8e6', along(v, v.poc, 15), taken, { max: 60 });
   }
 
   function drawZones(v) {
     const out = [], hot = banner && banner.zone;
-    for (const z of eng.visibleZones(v.f.price, cfg.fvg ? 2 : 0, cfg.ob ? 1 : 0)) {
+    for (const z of eng.visibleZones(v.f.price, cfg.fvg ? 1 : 0, cfg.ob ? 1 : 0)) {
       const ob = z.kind === 'OB', col = ob ? (z.dir > 0 ? C.obUp : C.obDown) : z.dir > 0 ? C.up : C.down;
       const x0 = Math.max(-10, v.X(z.t0) - (ob ? v.cw / 2 : 0)), y0 = v.Y(z.top), y1 = v.Y(z.bot);
       if (y1 < 0 || y0 > v.floor || x0 > v.R) continue;
       const fresh = z.touched === null, h = Math.max(3, y1 - y0), w = v.R - x0;
-      g.fillStyle = rgba(col, (fresh ? 0.2 : 0.07) + (z === hot ? 0.14 : 0)); g.fillRect(x0, y0, w, h);
-      g.strokeStyle = rgba(col, fresh ? 0.95 : 0.4); g.lineWidth = z === hot ? 2 : 1.2; g.setLineDash(fresh ? [] : [4, 3]);
+      g.fillStyle = rgba(col, (fresh ? 0.15 : 0.06) + (z === hot ? 0.12 : 0)); g.fillRect(x0, y0, w, h);
+      g.strokeStyle = rgba(col, fresh ? 0.75 : 0.35); g.lineWidth = z === hot ? 1.6 : 1; g.setLineDash(fresh ? [] : [4, 3]);
       if (ob) g.strokeRect(x0, y0, w, h);
       else { g.beginPath(); g.moveTo(x0, y0); g.lineTo(x0 + w, y0); g.moveTo(x0, y1); g.lineTo(x0 + w, y1); g.stroke(); }
       g.setLineDash([]);
@@ -1018,9 +967,9 @@ const module = undefined;
 
   function labelZones(v, zones, taken) {
     for (const { z, col, y0, y1 } of zones) {
-      const a = Math.max(2, y0), b = Math.min(v.floor - 2, y1), R = v.R - 42;
-      const yy = b - a >= 15 ? (a + b) / 2 - 7.5 : Math.min(v.floor - 17, z.dir > 0 ? y1 + 2 : y0 - 17);
-      label(`${z.kind} ${z.dir > 0 ? '↑' : '↓'}`, col, [[R, yy], [R - 44, yy], [R, yy + 16], [R, yy - 16], [R - 88, yy]], taken);
+      const a = Math.max(2, y0), b = Math.min(v.floor - 2, y1), R = v.R - 32;
+      const yy = b - a >= 10 ? (a + b) / 2 - 7.5 : Math.min(v.floor - 17, z.dir > 0 ? y1 + 1 : y0 - 16);
+      label(z.kind, col, [[R, yy], [R - 34, yy], [R, yy + 15], [R, yy - 15], [R - 68, yy]], taken, { bare: true });
     }
   }
 
@@ -1052,7 +1001,7 @@ const module = undefined;
 
   function drawShapes(v, taken) {
     const s = eng.shapes[eng.shapes.length - 1];
-    if (!s || v.n - s.t > 25) return;
+    if (!s || !s.dir || v.n - s.t > 6) return; // тільки фігура, що склалася щойно
     g.strokeStyle = rgba(C.marker, 0.55); g.lineWidth = 1.3; g.setLineDash([6, 4]); g.lineJoin = 'round';
     let top = null;
     for (const line of s.lines) {
@@ -1067,92 +1016,76 @@ const module = undefined;
     label(s.name.replace(/ [↑↓]$/, '') + a, '#e8eef8', [0, 1, 2].reduce((l, k) => l.concat([[x, up ? top[1] - 20 - 17 * k : top[1] + 6 + 17 * k], [x + 50, up ? top[1] - 20 - 17 * k : top[1] + 6 + 17 * k]]), []), taken, { max: 200 });
   }
 
-  function drawPatterns(v, taken) {
-    const all = cfg.patterns === 'all';
-    const list = eng.patterns.filter((p) => v.n - p.i < 60 && (all || (p.place && p.w >= 20)));
-    const fm = v.f.forming;
-    if (fm && (all || (fm.place && fm.w >= 20))) list.push(Object.assign({ live: true }, fm));
-    // спершу найсвіжіші: їхні підписи важливіші
-    const pad = Math.min(4, Math.max(1.5, v.cw * 0.22)), step = v.P * chart.plot.secondWidth;
-    let named = 0;
-    for (const p of list.reverse()) {
-      const cols = [];
-      for (let j = p.i - p.n + 1; j <= p.i; j++) {
-        const c = j < v.n ? eng.c[j] : v.f.form, x = v.X(v.tOf(j));
-        let t = v.Y(Math.max(c.o, c.c)) - pad, d = v.Y(Math.min(c.o, c.c)) + pad;
-        if (d - t < 7) { const m = (t + d) / 2; t = m - 3.5; d = m + 3.5; } // доджи: тіло майже нульове
-        cols.push({ x0: x - v.cw / 2 - pad, x1: x + v.cw / 2 + pad, y0: t, y1: d });
+  /* Один патерн: той, що є зараз. Або на поточній свічці, або на щойно закритій. Минулі не показуємо. */
+  function currentPattern(v) {
+    const weight = (p) => (p.place ? 100 : 0) + p.w;
+    const last = eng.patterns[eng.patterns.length - 1];
+    let best = null;
+    for (const p of [v.f.forming, last && last.i === v.n - 1 ? last : null]) {
+      if (!p) continue;
+      let dir = p.dir, place = p.place;
+      if (!dir) { // доджи чи волчок мають напрям лише біля зони або рівня, від якої можлива реакція
+        const up = eng.placeOf(p.i, p.n, 1, v.f.form), down = eng.placeOf(p.i, p.n, -1, v.f.form);
+        if (!up === !down) continue;
+        dir = up ? 1 : -1; place = up || down;
       }
-      for (let j = 1; j < cols.length; j++) {
-        const q = cols[j - 1], c = cols[j], m = (q.x1 + c.x0) / 2;
-        q.x1 = c.x0 = m;
-        // сусідні тіла не торкаються по висоті: з'єднуємо, щоб контур не розірвався
-        if (c.y0 > q.y1 - 3) c.y0 = q.y1 - 3; else if (c.y1 < q.y0 + 3) c.y1 = q.y0 + 3;
-      }
-      const x0 = cols[0].x0, x1 = cols[cols.length - 1].x1;
-      if (x1 < 0 || x0 > v.R) continue;
-      const y0 = Math.min(...cols.map((c) => c.y0)), y1 = Math.max(...cols.map((c) => c.y1));
-      const thin = () => marker(cols, C.marker, p.live, false, step);
-      if (named >= (all ? 5 : 4)) { thin(); continue; }
-      const name = p.name.replace(/ [↑↓]$/, ''), arrow = p.dir > 0 ? ' ↑' : p.dir < 0 ? ' ↓' : '';
-      const text = `${name}${arrow}${p.place ? ` · ${p.place}` : ''}${p.live ? ' …' : ''}`;
-      g.font = FONT;
-      const w = g.measureText(text).width + 10, x = (x0 + x1) / 2 - w / 2, a = y0 - 18, b = y1 + 3;
-      const spots = [];
-      for (const k of [0, 1, 2, 3]) for (const dx of [0, -w / 3, w / 3]) spots.push([x + dx, p.dir > 0 ? b + 17 * k : a - 17 * k]);
-      spots.push([x, p.dir > 0 ? a : b]);
-      const at = label(text, p.dir > 0 ? C.up : p.dir < 0 ? C.down : '#ffffff', spots, taken, { max: 260 });
-      if (!at) { thin(); continue; }
-      named++;
-      marker(cols, C.marker, p.live, true, step);
-      // коротка виноска, якщо підпис не впритул
-      const cx = (x0 + x1) / 2, far = at.y > y1 + 8 ? [y1 + 1, at.y] : at.y + 15 < y0 - 8 ? [y0 - 1, at.y + 15] : null;
-      if (far) { g.strokeStyle = 'rgba(255,255,255,.3)'; g.lineWidth = 1; g.beginPath(); g.moveTo(cx, far[0]); g.lineTo(Math.max(at.x + 4, Math.min(at.x + at.w - 4, cx)), far[1]); g.stroke(); }
+      if (cfg.patterns === 'zone' && !place) continue;
+      const q = Object.assign({}, p, { dir, place, live: p === v.f.forming });
+      if (!best || weight(q) > weight(best)) best = q;
     }
+    return best;
   }
 
-  /* спершу займаємо місце під позначки сигналів, малюємо їх останніми */
-  function signalMarks(v, taken, left) {
-    const out = [];
-    for (const s of eng.signals.slice(-12)) {
-      if (s.power < cfg.minPower || (banner === s && left > 0)) continue;
-      const x = v.X(v.tOf(s.i));
-      if (x < 0 || x > v.R) continue;
-      const c = s.i < v.n ? eng.c[s.i] : v.f.form, y = s.dir > 0 ? v.Y(c.l) + 14 : v.Y(c.h) - 14;
-      out.push({ s, x, y }); taken.push({ x: x - 8, y: y - 8, w: 16, h: 16 });
+  /* тонкий прямокутник по тілах свічок (тіні не входять), назва і стрілка */
+  function drawPattern(v, taken, entry) {
+    const p = currentPattern(v);
+    if (!p || (entry && entry.text && entry.s.dir !== p.dir)) return; // у момент входу на екрані одна стрілка, а не дві протилежні
+    const pad = 2.5;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let j = p.i - p.n + 1; j <= p.i; j++) {
+      const c = j < v.n ? eng.c[j] : v.f.form, x = v.X(v.tOf(j));
+      x0 = Math.min(x0, x - v.cw / 2 - pad); x1 = Math.max(x1, x + v.cw / 2 + pad);
+      y0 = Math.min(y0, v.Y(Math.max(c.o, c.c)) - pad); y1 = Math.max(y1, v.Y(Math.min(c.o, c.c)) + pad);
     }
-    if (banner && left > 0) {
-      const s = banner, y = v.Y(s.price), text = `${s.dir > 0 ? '▲ ВВЕРХ' : '▼ ВНИЗ'} · ${fmt(s.exp)}`;
-      g.font = FONT_B;
-      const w = g.measureText(text).width + 18, h = 26;
-      const r = { x: Math.max(4, Math.min(v.nowX + 12, W - w - 4)), y: Math.max(4, Math.min(v.floor - h - 4, s.dir > 0 ? y + 12 : y - 12 - h)), w, h };
-      taken.push(r); out.push({ s, r, y, text, x: v.X(s.t), R: v.R });
+    if (x1 < 0 || x0 > v.R) return;
+    if (y1 - y0 < 7) { const m = (y0 + y1) / 2; y0 = m - 3.5; y1 = m + 3.5; } // доджи: тіло майже нульове
+    g.strokeStyle = rgba(C.marker, 0.9); g.lineWidth = 1;
+    g.setLineDash(p.live ? [3, 2] : []); // пунктир: свічка ще не закрилась
+    box(x0, y0, x1 - x0, y1 - y0, 2); g.stroke(); g.setLineDash([]);
+
+    const text = `${p.name.replace(/ [↑↓]$/, '')} ${p.dir > 0 ? '↑' : '↓'}`;
+    g.font = FONT_P;
+    const w = g.measureText(text).width + 10, x = (x0 + x1) / 2 - w / 2, spots = [];
+    // впритул до прямокутника: бажано з боку входу, але краще з іншого боку, ніж далеко
+    for (const d of [0, 8, 16, 26, 38]) for (const dx of [0, -w / 4, w / 4, -w / 2 + 12, w / 2 - 12]) for (const up of [p.dir < 0, p.dir > 0]) {
+      spots.push([Math.min(x + dx, v.R - w), up ? y0 - 19 - d : y1 + 3 + d, d * 5 + Math.abs(dx) * 0.3 + (up === p.dir < 0 ? 0 : 45)]);
     }
+    label(text, p.dir > 0 ? C.up : C.down, spots, taken, { font: FONT_P, h: 16 });
     g.font = FONT;
-    return out;
   }
 
-  function drawMarks(marks) {
-    for (const { s, x, y, r, text, R } of marks) {
-      if (r) {
-        const col = s.dir > 0 ? C.up : C.down;
-        g.strokeStyle = col; g.lineWidth = 1.5; g.setLineDash([5, 3]);
-        g.beginPath(); g.moveTo(x, y); g.lineTo(R, y); g.stroke(); g.setLineDash([]);
-        g.fillStyle = col; g.beginPath(); g.arc(x, y, 4.5, 0, 7); g.fill();
-        g.save(); g.shadowColor = rgba(col, 0.6); g.shadowBlur = 10;
-        g.fillStyle = C.bg; box(r.x, r.y, r.w, r.h, 8); g.fill(); g.restore();
-        g.strokeStyle = col; g.lineWidth = 1.8; box(r.x, r.y, r.w, r.h, 8); g.stroke();
-        g.font = FONT_B; g.fillStyle = col; g.textAlign = 'left'; g.fillText(text, r.x + 9, r.y + r.h / 2 + 0.5);
-        continue;
-      }
-      g.fillStyle = C.bg; g.strokeStyle = s.res > 0 ? C.up : s.res < 0 ? C.down : C.muted; g.lineWidth = 1.4;
-      g.beginPath(); g.arc(x, y, 7, 0, 7); g.fill(); g.stroke();
-      // стрілка = напрямок, колір = результат
-      g.lineWidth = 1.7; g.lineCap = g.lineJoin = 'round'; g.beginPath();
-      g.moveTo(x, y + 3.3 * s.dir); g.lineTo(x, y - 3.3 * s.dir);
-      g.moveTo(x - 2.6, y - 0.8 * s.dir); g.lineTo(x, y - 3.4 * s.dir); g.lineTo(x + 2.6, y - 0.8 * s.dir);
-      g.stroke(); g.lineCap = 'butt';
-    }
+  /* вхід: займаємо місце під напис, малюємо останнім */
+  function placeEntry(v, taken, fresh) {
+    const s = banner, y = v.Y(s.price), e = { s, y, x: v.X(s.t), R: v.R };
+    if (!fresh) return e;
+    e.text = `${s.dir > 0 ? 'ВВЕРХ ↑' : 'ВНИЗ ↓'} ${fmt(s.exp)}`;
+    g.font = FONT_B;
+    const w = g.measureText(e.text).width + 16, h = 24;
+    e.r = { x: Math.max(4, Math.min(v.nowX + 10, W - w - 4)), y: Math.max(4, Math.min(v.floor - h - 4, s.dir > 0 ? y + 10 : y - 10 - h)), w, h };
+    taken.push(e.r);
+    g.font = FONT;
+    return e;
+  }
+
+  function drawEntry({ s, x, y, R, r, text }) {
+    const col = s.dir > 0 ? C.up : C.down;
+    g.strokeStyle = col; g.lineWidth = 1.2; g.setLineDash([5, 3]);
+    g.beginPath(); g.moveTo(x, y); g.lineTo(R, y); g.stroke(); g.setLineDash([]);
+    g.fillStyle = col; g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fill();
+    if (!text) return;
+    g.fillStyle = C.bg; box(r.x, r.y, r.w, r.h, 7); g.fill();
+    g.lineWidth = 1.5; g.stroke();
+    g.font = FONT_B; g.fillStyle = col; g.textAlign = 'left'; g.fillText(text, r.x + 8, r.y + r.h / 2 + 0.5);
   }
 
   /* ---------- статус на графіку та меню ---------- */
@@ -1164,7 +1097,7 @@ const module = undefined;
     chip.type = 'button';
     chip.setAttribute('data-pocket-markup-chip', '');
     chip.setAttribute('aria-label', 'Авторазметка: статус и настройки');
-    chip.style.cssText = `position:absolute;right:6px;top:51px;z-index:5;min-height:33px;padding:0 12px;border-radius:17px;border:1.5px solid ${C.muted};background:${C.bg};color:#fff;font:700 12px -apple-system,"SF Pro Text","Noto Sans",sans-serif;letter-spacing:.2px;white-space:nowrap;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent`;
+    chip.style.cssText = `position:absolute;right:6px;top:51px;z-index:5;min-width:36px;height:36px;padding:0;display:flex;align-items:center;justify-content:center;border-radius:18px;border:1.5px solid ${C.muted};background:${C.bg};color:#fff;font:700 12px -apple-system,"SF Pro Text","Noto Sans",sans-serif;letter-spacing:.2px;white-space:nowrap;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent`;
     const stop = (e) => e.stopPropagation();
     for (const t of ['touchstart', 'touchmove', 'touchend', 'mousedown', 'mouseup', 'pointerdown']) chip.addEventListener(t, stop, { passive: true });
     chip.addEventListener('click', (e) => { e.stopPropagation(); toggleSheet(); });
@@ -1172,21 +1105,23 @@ const module = undefined;
     chipKey = '';
   }
 
-  function updateChip(f, left) {
+  const ICON = '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5 2v3M5 12v4M13 2v4M13 13v3"/><rect x="3" y="5" width="4" height="7" rx="1"/><rect x="11" y="6" width="4" height="7" rx="1"/></svg>';
+
+  /* кругла кнопка без тексту: сіра — чекаємо, жовта стрілка — ціна біля зони, зелена чи червона — дотик */
+  function updateChip(f, fresh) {
     if (!chip) return;
-    let text = 'ЖДИ', col = C.muted;
-    if (!cfg.on) text = 'ВЫКЛ.';
-    else if (!f) text = note || '…';
-    else if (banner && left > 0 && cfg.signals) {
-      col = banner.dir > 0 ? C.up : C.down;
-      text = `${banner.dir > 0 ? 'ВВЕРХ ↑' : 'ВНИЗ ↓'} ${left} с`;
-    } else if (cfg.signals) {
-      const nx = eng.next(f.price);
-      if (nx && nx.atr < 0.5) { col = C.level; text = `ГОТОВЬСЯ ${nx.zone.dir > 0 ? '↑' : '↓'}`; }
-    } else text = 'РАЗМЕТКА';
+    let text = '', col = C.muted, big = false;
+    if (cfg.on && !f) text = note;
+    else if (cfg.on && cfg.signals) {
+      const nx = fresh ? null : eng.next(f.price), dir = fresh ? banner.dir : nx && nx.atr < 0.5 ? nx.zone.dir : 0;
+      if (dir) { text = dir > 0 ? '↑' : '↓'; big = true; col = !fresh ? C.level : dir > 0 ? C.up : C.down; }
+    }
     if (text + col === chipKey) return;
     chipKey = text + col;
-    chip.textContent = text; chip.style.borderColor = col; chip.style.color = col === C.muted ? '#dfe6f1' : col;
+    if (text) chip.textContent = text; else chip.innerHTML = ICON;
+    chip.style.padding = text && !big ? '0 12px' : '0';
+    chip.style.fontSize = big ? '20px' : '12px';
+    chip.style.borderColor = col; chip.style.color = col === C.muted ? '#dfe6f1' : col;
   }
 
   function toggleSheet() {
@@ -1201,7 +1136,7 @@ const module = undefined;
   function renderSheet() {
     const root = sheet.shadowRoot || sheet.attachShadow({ mode: 'open' });
     const st = (feed && feed.stat) || { win: 0, loss: 0 }, all = st.win + st.loss;
-    const sw = (k, t, d) => `<label class="row"><span><b>${t}</b><i>${d}</i></span><input type="checkbox" data-k="${k}" ${cfg[k] ? 'checked' : ''}></label>`;
+    const sw = (k, t) => `<label class="row"><b>${t}</b><input type="checkbox" data-k="${k}" ${cfg[k] ? 'checked' : ''}></label>`;
     const seg = (k, arr) => `<div class="seg">${arr.map(([v, t]) => `<button type="button" data-s="${k}" data-v="${v}" class="${String(cfg[k]) === String(v) ? 'on' : ''}">${t}</button>`).join('')}</div>`;
     root.innerHTML = `<style>
       *{box-sizing:border-box;margin:0}
@@ -1211,34 +1146,32 @@ const module = undefined;
       h2{font-size:18px;font-weight:700}
       button{font:inherit;color:inherit;border:0;background:#232b3d;border-radius:10px;min-height:44px;padding:0 14px;cursor:pointer;touch-action:manipulation}
       .row{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:50px;border-bottom:1px solid #222a3b;cursor:pointer}
-      .row b{font-weight:600;display:block}.row i{font-style:normal;font-size:12.5px;color:#94a3ba}
+      .row b{font-weight:600}
       input{appearance:none;-webkit-appearance:none;flex:none;width:48px;height:28px;border-radius:14px;background:#39435a;position:relative;transition:background .15s}
       input:before{content:"";position:absolute;left:3px;top:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:transform .15s}
       input:checked{background:${C.up}}input:checked:before{transform:translateX(20px)}
       h3{font-size:13px;font-weight:600;color:#94a3ba;margin:16px 0 8px}
       .seg{display:flex;flex-wrap:wrap;gap:6px}.seg button{flex:1 0 auto;font-size:14px;padding:0 11px}
       .seg .on{background:#e9eef7;color:#141926;font-weight:700}
-      .stat{background:#1b2232;border-radius:12px;padding:12px;margin-top:10px;font-size:14px}.stat b{font-size:20px;display:block}
-      small{display:block;color:#94a3ba;font-size:12.5px;margin-top:4px}
+      .stat{background:#1b2232;border-radius:12px;padding:12px;margin-top:16px;font-size:13.5px;color:#b8c4d6}
       :focus-visible{outline:2px solid #7cb7ff;outline-offset:2px}
       @media (prefers-reduced-motion:reduce){*{transition:none!important}}
     </style>
     <div class="bg"></div>
     <div class="card" role="dialog" aria-modal="true" aria-label="Настройки авторазметки">
       <div class="head"><h2>Авторазметка</h2><button type="button" class="x">Закрыть</button></div>
-      <div class="stat">${all ? `<b>${Math.round((st.win / all) * 100)}% (${st.win} из ${all})</b>Сигналы на этом графике, экспирация ${fmt(expiry())}<small>При выплате 92% выход в ноль начинается с 52,1%.${all < 100 ? ' Сделок мало: процент пока случайный.' : ''}</small>` : '<b>Данных пока нет</b>Статистика появится, когда на графике будут завершённые сигналы.'}</div>
-      ${sw('on', 'Разметка', 'Включить или скрыть всё')}
-      ${sw('fvg', 'FVG', 'По две ближайшие зоны с каждой стороны')}
-      ${sw('ob', 'Ордер-блоки', 'Последняя свеча перед импульсом')}
-      ${sw('levels', 'Уровни и объём', 'Поддержка, сопротивление, максимум объёма')}
-      ${sw('channel', 'Трендовый канал', 'Границы канала показаны зонами')}
-      ${sw('structure', 'Структура', 'HH, HL, BOS, CHoCH')}
-      ${sw('shapes', 'Фигуры', 'Двойная вершина, треугольник, плечи')}
-      ${sw('signals', 'Сигналы', 'ВВЕРХ или ВНИЗ при касании зоны')}
-      <h3>Свечные паттерны</h3>${seg('patterns', [['zone', 'От уровней и зон'], ['all', 'Все'], ['off', 'Нет']])}
-      <h3>Экспирация сигнала</h3>${seg('exp', [[0, '1 свеча'], [3, '3 с'], [5, '5 с'], [15, '15 с'], [30, '30 с'], [60, '1 мин'], [120, '2 мин'], [180, '3 мин'], [300, '5 мин']])}
-      <h3>Сила сигнала</h3>${seg('minPower', [[1, 'Все'], [2, 'Зона + подтверждение'], [3, 'Только сильнейшие']])}
-      <small style="margin-top:16px">Проверка на 37 000 свечей M1 (19 OTC-активов): сигналы дали 50–51%, этого мало для прибыли. Стрелка показывает касание зоны, а не гарантию. Версия ${VERSION}</small>
+      ${sw('on', 'Разметка')}
+      ${sw('fvg', 'FVG')}
+      ${sw('ob', 'Ордер-блоки')}
+      ${sw('levels', 'Уровни')}
+      ${sw('channel', 'Трендовый канал')}
+      ${sw('signals', 'Сигнал при касании зоны')}
+      ${sw('shapes', 'Фигуры')}
+      ${sw('structure', 'Структура: HH, HL, BOS')}
+      <h3>Свечные паттерны</h3>${seg('patterns', [['all', 'Все'], ['zone', 'От зон и уровней'], ['off', 'Нет']])}
+      <h3>Время сделки</h3>${seg('exp', [[0, '1 свеча'], [60, '1 мин'], [180, '3 мин'], [300, '5 мин'], [600, '10 мин'], [900, '15 мин']])}
+      <h3>Сигналы</h3>${seg('minPower', [[1, 'Все'], [2, 'Сильные'], [3, 'Самые сильные']])}
+      <div class="stat">${all ? `На этом графике удачных ${Math.round((st.win / all) * 100)}% (${st.win} из ${all}).` : 'На этом графике сигналов ещё не было.'} В ноль выходишь от 52,1%. На истории M5 было 45–51%: сигнал не гарантия.</div>
     </div>`;
     const redo = () => { save(); dirty = true; if (feed && chart) { for (const s of eng.signals) if (!s.live) s.res = undefined; settle(chart.plot.pointsManager.points); } };
     root.querySelector('.bg').onclick = root.querySelector('.x').onclick = toggleSheet;
