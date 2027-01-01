@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ключі</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main>
+    <h1>Ключі</h1>
+    <p class="lead">Вставте ключ демо-сесії Pocket Option і, за бажанням, ключ Gemini. Ключі зберігаються на сервері і назад не показуються.</p>
+    <form id="form">
+      <label>Пароль сторінки<input name="password" type="password" required></label>
+      <label>Ключ Pocket Option<textarea name="pocketKey" rows="4" placeholder='42["auth",...]'></textarea></label>
+      <label>Ключ Gemini<input name="geminiKey" type="password" autocomplete="off"></label>
+      <label>Нотатка в базу знань<textarea name="note" rows="3" placeholder="Можна додати пізніше"></textarea></label>
+      <button type="submit">Зберегти</button>
+    </form>
+    <p id="status"></p>
+    <p><a href="/">Назад до сигналу</a></p>
+  </main>
+  <script>
+    const form = document.getElementById("form");
+    const status = document.getElementById("status");
+    fetch("/api/status").then((response) => response.json()).then((data) => {
+      status.textContent = `Pocket Option: ${data.pocketKeySet ? "ключ збережено" : "ключа ще немає"}. Gemini: ${data.geminiKeySet ? "ключ збережено" : "ключа ще немає"}.`;
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const body = Object.fromEntries(new FormData(form).entries());
+      const response = await fetch("/api/keys", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await response.json();
+      status.textContent = response.ok ? "Збережено." : (data.error || "Не вдалося зберегти.");
+      if (response.ok) form.pocketKey.value = form.geminiKey.value = "";
+    });
+  </script>
+</body>
+</html>
