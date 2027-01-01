@@ -1,0 +1,62 @@
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --text: #191919; --muted: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --hover: #f0f0f0;
+  --up: #008a17; --down: #ec4647; --good: #0aac23; --bad: #dc3c3d;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --text: #efefef; --muted: #9c9c9c;
+    --grid: #303030; --axis: #474747; --hover: #242424;
+    --up: #00a888; --down: #eb6263;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 1200px; padding: 20px; background: var(--page); color: var(--text); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 20px; }
+h2 { font-size: 18px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; margin-bottom: 16px; }
+#status, #tick, .note, footer, summary { color: var(--muted); font-size: 14px; }
+#status::before { content: "●"; margin-right: 6px; color: var(--muted); }
+#status.ok::before { color: var(--good); }
+#status.bad::before { content: "✕"; color: var(--bad); }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
+section { background: var(--surface); border-radius: 12px; padding: 16px; }
+.title { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+#price { font-size: 44px; font-weight: 600; line-height: 1.2; margin-top: 4px; }
+#plot { position: relative; margin: 12px 0 8px; }
+#chart { display: block; width: 100%; height: 340px; border-radius: 6px; outline-offset: 4px; }
+#chart text { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+#chart .grid { stroke: var(--grid); }
+#chart .now { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 6 4; }
+#chart .now-label { fill: var(--text); font-weight: 600; }
+#chart .cross { stroke: var(--axis); }
+#chart .up { stroke: var(--up); fill: var(--surface); stroke-width: 1.5; }
+#chart .down { stroke: var(--down); fill: var(--down); stroke-width: 1.5; }
+#tooltip { position: absolute; top: 0; padding: 8px 10px; border-radius: 8px; background: var(--page); border: 1px solid var(--grid); font-size: 13px; pointer-events: none; }
+#tooltip:not([hidden]) { display: grid; grid-template-columns: auto auto; gap: 2px 12px; }
+#tooltip b { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+#tooltip span { color: var(--muted); }
+details { margin-top: 12px; }
+summary { cursor: pointer; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+th { color: var(--muted); font-weight: 400; text-align: right; padding: 6px 8px; }
+td { text-align: right; padding: 0 8px; border-top: 1px solid var(--grid); height: 32px; }
+th:first-child, td:first-child { text-align: left; }
+#search { width: 100%; padding: 9px 12px; border: 1px solid var(--axis); border-radius: 8px; background: var(--page); color: inherit; font: inherit; }
+.scroll { max-height: 520px; overflow-y: auto; margin: 8px 0; }
+.scroll thead th { position: sticky; top: 0; background: var(--surface); }
+#list tr { cursor: pointer; }
+#list tr:hover, #list tr.chosen { background: var(--hover); }
+#list button { all: unset; cursor: pointer; }
+#list button:focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; border-radius: 3px; }
+#list .stale { color: var(--muted); }
+footer { margin-top: 16px; }
+@media (max-width: 860px) {
+  body { padding: 12px; }
+  main { grid-template-columns: minmax(0, 1fr); }
+  #price { font-size: 36px; }
+  #chart { height: 280px; }
+}

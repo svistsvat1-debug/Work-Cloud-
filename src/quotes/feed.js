@@ -6,14 +6,17 @@
 
 import { Link } from '../po/link.js';
 import { MAX_TICKS_SPAN_S } from '../po/client.js';
-import { buildCandles } from './candles.js';
+import { buildCandles, candleStart } from './candles.js';
 import { TickSeries } from './ticks.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
 /** The very last ticks can reach the history a moment later than the stream, so they are asked for once more. */
-const SETTLE_MS = 1500;
+export const SETTLE_MS = 1500;
+
+/** The broker's ready candles are final only some minutes after they close. */
+const CANDLES_SETTLE_MS = 10 * MINUTE;
 
 export class QuoteFeed {
   /** symbol -> { symbol, name, type, otc, active, payout, expiries... }, as the broker sent it last. */
@@ -137,13 +140,36 @@ export class QuoteFeed {
     return buildCandles(pair.series.between(), periodS * 1000, { from: knownFrom(pair), until: pair.until });
   }
 
+  /**
+   * The last closed candles (150 at most), exact to this second, and the one still forming: the broker's own candles
+   * for the past and ours, built from ticks, for the minutes that are not published yet. For periods up to an hour.
+   */
+  async recentCandles(symbol, periodS, count = 150) {
+    if (periodS > 3600) throw new RangeError('довші за годину свічки бери з historyClient().candles()');
+    const step = periodS * 1000;
+    const until = this.#now() - SETTLE_MS;
+    const ownFrom = candleStart(until - CANDLES_SETTLE_MS, step);
+    const client = await this.#clientFor(symbol);
+    const [older, ticks] = await Promise.all([
+      client.candles(symbol, ownFrom - step, periodS, count),
+      this.ticksBetween(symbol, ownFrom, until),
+    ]);
+    const own = buildCandles(ticks, step, { from: ownFrom, until });
+    return { closed: [...older.sort((a, b) => a.t - b.t), ...own.closed].slice(-count), forming: own.forming };
+  }
+
   /** Last known tick [UTC ms, price] of the pair. */
   last(symbol) { return this.#pairs.get(symbol)?.series.last; }
 
+  /** Whether every tick with from <= time < to is in memory. */
+  covers(symbol, from, to) {
+    const pair = this.#pairs.get(symbol);
+    return pair !== undefined && knownFrom(pair) <= from && pair.until >= to;
+  }
+
   /** All ticks with from <= time < to: from memory when it has all of them, otherwise from the server. */
   async ticksBetween(symbol, from, to) {
-    const pair = this.#pair(symbol);
-    if (knownFrom(pair) <= from && pair.until >= to) return pair.series.between(from, to);
+    if (this.covers(symbol, from, to)) return this.#pair(symbol).series.between(from, to);
     const series = new TickSeries();
     const ticks = await this.#fetch(symbol, from, to);
     if (ticks.length) series.merge(ticks);
@@ -209,8 +235,13 @@ export class QuoteFeed {
     for (const pair of this.#pairs.values()) pair.live = false;
   }
 
+  /** Watched pairs use the connection of their stream: background work on the other one never makes them wait. */
+  #clientFor(symbol) {
+    return (this.#stream && this.#watched.has(symbol) ? this.#stream : this.#history).client();
+  }
+
   async #fetch(symbol, from, to) {
-    const client = await this.#history.client();
+    const client = await this.#clientFor(symbol);
     const pages = [];
     for (let before = to; before > from; before -= MAX_TICKS_SPAN_S * 1000) {
       pages.push(client.ticks(symbol, before, Math.ceil(Math.min(MAX_TICKS_SPAN_S, (before - from) / 1000 + 1))));

@@ -1,7 +1,9 @@
 // A stand-in for the quote server: same protocol, same limits, ticks that can be predicted, time driven by the test.
 
+import assert from 'node:assert/strict';
 import { mock } from 'node:test';
 import { SERVER_SHIFT_MS } from '../src/po/market.js';
+import { buildCandles } from '../src/quotes/candles.js';
 
 export const START = Date.UTC(2027, 0, 1, 12, 0, 20);
 const TICK_MS = 500;
@@ -13,11 +15,13 @@ const priceAt = t => Math.round(100_000 + 300 * Math.sin(t / 47_000) + 20 * Math
 export class FakeBroker {
   sockets = [];
   requests = []; // [time, asset] of every history request that arrived
-  loseNext = 0; // how many history requests to ignore
+  ignores = () => false; // (request) => true: this history request stays without an answer
   online = true;
 
-  constructor({ symbols = ['EURUSD_otc', 'GBPUSD_otc', 'AUDCAD_otc'], shiftMs = SERVER_SHIFT_MS } = {}) {
-    this.symbols = symbols;
+  /** @param {{ pairs?: Record<string, number>, shiftMs?: number }} options pairs: symbol -> payout */
+  constructor({ pairs = { EURUSD_otc: 92, GBPUSD_otc: 91, AUDCAD_otc: 90 }, shiftMs = SERVER_SHIFT_MS } = {}) {
+    this.pairs = pairs;
+    this.symbols = Object.keys(pairs);
     this.shiftMs = shiftMs;
     setInterval(() => this.#stream(), TICK_MS);
   }
@@ -35,6 +39,12 @@ export class FakeBroker {
     const end = Math.min(to, Date.now());
     for (let t = Math.ceil(from / TICK_MS) * TICK_MS; t <= end; t += TICK_MS) out.push([t, priceAt(t)]);
     return out;
+  }
+
+  /** Candles the way the server publishes them: the last minutes are missing. */
+  candles(from, to, periodMs) {
+    const known = Date.now() - 4 * 60_000;
+    return buildCandles(this.ticks(from, Math.min(to, known)), periodMs, { from, until: known }).closed;
   }
 
   serverSeconds(t) { return (t + this.shiftMs) / 1000; }
@@ -65,7 +75,7 @@ class FakeSocket extends EventTarget {
     const [name, data] = JSON.parse(text.slice(2));
     if (name === 'auth') {
       this.event('successauth', { id: 1 });
-      this.event('updateAssets', this.#broker.symbols.map((symbol, i) => assetRow(symbol, 92 - i)));
+      this.event('updateAssets', Object.entries(this.#broker.pairs).map(([symbol, payout]) => assetRow(symbol, payout)));
     } else if (name === 'changeSymbol') {
       this.subscribed.add(data.asset);
     } else if (name === 'loadHistoryPeriod') {
@@ -88,14 +98,18 @@ class FakeSocket extends EventTarget {
     this.#deliver(utf8.encode(JSON.stringify(data)).buffer);
   }
 
-  #history({ asset, index, time, offset, period }) {
+  #history(request) {
+    const { asset, index, time, offset, period } = request;
     const broker = this.#broker;
     broker.requests.push([Date.now(), asset]);
     const minute = Math.floor(Date.now() / 60_000);
     if (minute !== this.#minute) [this.#minute, this.#answered] = [minute, 0];
-    if (++this.#answered > 120 || broker.loseNext-- > 0) return;
+    if (++this.#answered > 120 || broker.ignores(request)) return;
     const to = time * 1000 - broker.shiftMs;
-    const data = broker.ticks(to - offset * 1000, to).map(([t, price]) => ({ asset, time: broker.serverSeconds(t), price }));
+    const data = period === 1
+      ? broker.ticks(to - offset * 1000, to).map(([t, price]) => ({ asset, time: broker.serverSeconds(t), price }))
+      : broker.candles(to - (offset - period) * 1000, to + period * 1000 - 1, period * 1000)
+        .map(c => ({ time: broker.serverSeconds(c.t), open: c.o, high: c.h, low: c.l, close: c.c, volume: c.ticks }));
     // Later requests get their answers first: the client must match them by index.
     setTimeout(() => this.event('loadHistoryPeriodFast', { asset, index, period, data }), 100 + (broker.requests.length % 3) * 40);
   }
@@ -121,6 +135,13 @@ export async function pass(ms, step = 50) {
     mock.timers.tick(Math.min(step, left));
     await new Promise(setImmediate);
   }
+}
+
+/** Compares long rows of ticks: assert.deepEqual would need gigabytes to describe a difference between them. */
+export function assertSameTicks(actual, expected, what = 'тіки') {
+  const i = expected.findIndex(([t, price], k) => actual[k]?.[0] !== t || actual[k][1] !== price);
+  assert.equal(i, -1, `${what}: №${i} має бути ${expected[i]}, а є ${actual[i]}`);
+  assert.equal(actual.length, expected.length, `${what}: кількість`);
 }
 
 /** Waits for a promise while simulated time passes. */

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Торговий бот-сигнальщик</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='3' y='5' width='3' height='7' rx='1' fill='%23eb6263'/><rect x='10' y='3' width='3' height='8' rx='1' fill='%2300a888'/></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Торговий бот-сигнальщик</h1>
+    <p id="status" role="status">Підключаюся…</p>
+  </header>
+  <main>
+    <section id="pair" aria-label="Обрана пара">
+      <div class="title">
+        <h2 id="name">…</h2>
+        <span id="payout"></span>
+      </div>
+      <p id="price">…</p>
+      <p id="tick">Чекаю на перший тік</p>
+      <div id="plot">
+        <svg id="chart" tabindex="0" role="img" aria-label="Хвилинні свічки обраної пари"></svg>
+        <div id="tooltip" hidden></div>
+      </div>
+      <p class="note">Хвилинні свічки. Порожня – ціна виросла, зафарбована – впала.</p>
+      <details>
+        <summary>Останні свічки числами</summary>
+        <table id="candles">
+          <thead><tr><th>Час</th><th>Відкриття</th><th>Найвища</th><th>Найнижча</th><th>Закриття</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </details>
+    </section>
+    <section id="pairs" aria-label="Усі відкриті пари">
+      <input id="search" type="search" placeholder="Знайти пару" aria-label="Знайти пару">
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Пара</th><th>Виплата</th><th>Ціна</th></tr></thead>
+          <tbody id="list"></tbody>
+        </table>
+      </div>
+      <p class="note">Ціни оновлюються щохвилини, в обраної пари – наживо. Пари з виплатою до 70% бот лише записує.</p>
+    </section>
+  </main>
+  <footer>Котировки напряму з демо-термінала Pocket Option. Бот не входить в акаунт і не відкриває угод.</footer>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
