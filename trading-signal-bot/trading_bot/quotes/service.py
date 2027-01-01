@@ -29,6 +29,7 @@ class QuoteService:
         self._task: asyncio.Task[None] | None = None
         self._refresh_lock = asyncio.Lock()
         self._skip_until: dict[str, float] = {}
+        self._htf_task: asyncio.Task[None] | None = None
         self.active_source = "none"
         self.last_error = ""
 
@@ -44,6 +45,8 @@ class QuoteService:
     async def stop(self) -> None:
         if self._task:
             self._task.cancel()
+        if self._htf_task:
+            self._htf_task.cancel()
         if self._po:
             await self._po.close()
         if self._http:
@@ -55,6 +58,19 @@ class QuoteService:
             return series
         await self.refresh()
         return await self.store.snapshot()
+
+    def start_higher_timeframes(self) -> None:
+        if self._htf_task is None or self._htf_task.done():
+            self._htf_task = asyncio.create_task(self._refresh_higher_timeframes())
+
+    async def wait_higher_timeframes(self, timeout: float = 20) -> None:
+        self.start_higher_timeframes()
+        if self._htf_task is None:
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(self._htf_task), timeout=timeout)
+        except asyncio.TimeoutError:
+            return
 
     async def refresh(self) -> None:
         async with self._refresh_lock:
@@ -233,6 +249,7 @@ class QuoteService:
                 self.active_source = "pocket_option"
                 self.last_error = ""
                 logger.info("Loaded Pocket Option quotes for %s pairs", loaded)
+                self.start_higher_timeframes()
                 return True
             self.last_error = "Pocket Option returned too few candles"
             return False
@@ -295,6 +312,37 @@ class QuoteService:
             if self.settings.quote_source.lower().strip() == "pocket":
                 self.active_source = "pocket_option"
             logger.info("Restored %s pairs from candle archive", restored)
+
+    async def _refresh_higher_timeframes(self) -> None:
+        periods = (("30m", 1800), ("1h", 3600), ("4h", 14400), ("1d", 86400))
+        try:
+            while self._po is None or self._po._ws is None:
+                await asyncio.sleep(1)
+            symbols = self._po.ranked_symbols()
+            if not symbols:
+                symbols = [series.symbol for series in await self.store.snapshot()]
+            loaded = 0
+            for symbol in symbols:
+                frames: dict[str, list] = {}
+                for name, period in periods:
+                    try:
+                        candles = await self._po.get_candles(symbol, period=period, timeout=5, fill_history=False)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("Higher timeframe %s failed for %s: %s", name, symbol, exc)
+                        candles = []
+                    if len(candles) >= 22:
+                        frames[name] = candles
+                if not frames:
+                    continue
+                current = await self.store.get(symbol)
+                if current is None:
+                    continue
+                current.higher_tf = frames
+                await self.store.upsert(current)
+                loaded += 1
+            logger.info("Loaded higher timeframes for %s pairs", loaded)
+        except asyncio.CancelledError:
+            return
 
 
 def synthetic_pair(symbol: str = "EURUSD", count: int = 500) -> PairSeries:

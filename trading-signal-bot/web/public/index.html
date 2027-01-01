@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Сигнал</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main>
+    <p class="eyebrow">Pocket Option demo</p>
+    <h1>Сигнал</h1>
+    <p class="lead">Сайт бере котирування і виплату з демо-рахунку, звіряє аналіз із базою знань і показує одну пару.</p>
+    <button id="go">Отримати сигнал</button>
+    <p><a href="/settings">Вставити ключі</a></p>
+    <section id="result" hidden></section>
+    <p class="note">Це аналітичний фільтр, а не гарантія результату.</p>
+  </main>
+  <script>
+    const button = document.getElementById("go");
+    const result = document.getElementById("result");
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      result.hidden = false;
+      result.textContent = "Збираю котирування Pocket Option…";
+      try {
+        const response = await fetch("/api/signal", { method: "POST" });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Помилка");
+        if (data.skip) {
+          result.innerHTML = `<h2>Сигнал відсутній</h2><p>${escapeHtml(data.reason)}</p>`;
+        } else {
+          const direction = data.direction === "CALL" ? "Вище" : "Нижче";
+          const entry = new Date(data.createdAt).toLocaleString("uk-UA", { timeZone: "Europe/Warsaw" });
+          result.innerHTML = `
+            <h2>${escapeHtml(data.symbol)}</h2>
+            <p>Час входу: <b>${escapeHtml(entry)}</b></p>
+            <p>Напрямок: <b>${direction}</b></p>
+            <p>Експірація: <b>${data.expirationMin} хв</b></p>
+            <p>Поточна ціна: <b>${data.price}</b></p>
+            <p>Виплата: <b>${data.payout}%</b></p>
+            <ul>${data.reasons.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>
+            ${data.geminiNote ? `<p>${escapeHtml(data.geminiNote)}</p>` : ""}
+          `;
+        }
+      } catch (error) {
+        result.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
+    }
+  </script>
+</body>
+</html>

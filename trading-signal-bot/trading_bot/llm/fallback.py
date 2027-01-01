@@ -18,13 +18,16 @@ def signal_from_rules(candidates: list[Candidate], knowledge: list[str], reason:
             knowledge=knowledge,
         )
     best = candidates[0]
-    confidence = int(max(52, min(86, best.score)))
-    rationale = list(best.reasons[:4])
+    confidence = int(max(52, min(95, best.score)))
+    rationale = list(best.reasons[:7])
     payout = best.metrics.get("payout")
     if payout:
-        rationale.append(f"Обрано з урахуванням виплати {float(payout):.0f}% і пріоритету OTC.")
+        rationale.append(
+            f"Серед пар з достатньою впевненістю обрано цю: впевненість вища, далі більша виплата {float(payout):.0f}%."
+        )
     if knowledge:
-        rationale.append("Рішення звірене з локальною базою знань.")
+        note = knowledge[0].split("] ", 1)[-1].replace("\n", " ").strip()
+        rationale.append("Пам'ять аналізу: " + note[:180])
     if reason:
         rationale.append(reason)
     while len(rationale) < 3:
@@ -34,7 +37,7 @@ def signal_from_rules(candidates: list[Candidate], knowledge: list[str], reason:
         direction=best.direction,
         expiration_min=best.expiration_min,
         confidence=confidence,
-        rationale=rationale[:6],
+        rationale=rationale[:10],
         skip=False,
         engine="rules",
         candidates=candidates,
