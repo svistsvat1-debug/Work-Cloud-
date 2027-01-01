@@ -107,3 +107,25 @@ test('на тіках видно й мале повернення, якого н
   const spent = candles => follow(walk, candles, () => 1.0011).walk.near;
   assert.ok(spent(minutes.slice(0, 250)) < spent(minutes.slice(0, 250).map(({ jump, ...candle }) => candle)) / 2);
 });
+
+test('коли пара раптом жвавішає вп’ятеро, це не сприймається за повернення', () => {
+  let state = 11, price = 1;
+  const random = () => { state = (state * 48_271) % 2_147_483_647; return state / 2_147_483_647 - 0.5; };
+  const ticks = [];
+  for (let i = 0; i < 2000 * 120; i++) {
+    price *= 1 + (random() + random() + random()) * (i < 300 * 120 ? 0.0001 : 0.0005);
+    ticks.push([WEDNESDAY + i * 500, price]);
+  }
+  const minutes = minutesOf(ticks, { from: WEDNESDAY, until: WEDNESDAY + 2000 * MINUTE });
+  // As in real work: minute after minute, without looking into the future.
+  let { walk } = follow(null, minutes.slice(0, 200));
+  const found = [];
+  for (let i = 200; i < minutes.length; i++) {
+    const step = follow(walk, minutes.slice(i, i + 1));
+    found.push(...step.returns);
+    walk = step.walk;
+  }
+  assert.deepEqual(found, []);
+  const livelier = walk.move / 0.00055;
+  assert.ok(livelier > 4 && livelier < 6, `звична хвилина тепер у ${livelier.toFixed(1)} раза більша`);
+});

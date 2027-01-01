@@ -2,7 +2,7 @@
 // The state is carried on minute by minute and survives restarts; a gap is filled from the broker's history.
 
 import { PERIODS, downloadCandles } from '../quotes/history.js';
-import { LONGEST, follow, minutesOf, outlook, returnChance, usualMove } from './sync.js';
+import { LONGEST, follow, minutesOf, outlook, returnChance } from './sync.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -168,8 +168,6 @@ export class ReturnWatch {
     walk.saved = before?.saved ?? 0;
     if (!now && walk.until - walk.saved < 30 * MINUTE) return;
     walk.saved = walk.until;
-    const day = this.#recorder.storedCandles(symbol, PERIODS.m1)?.candles.slice(-1440) ?? [];
-    if (day.length >= LOOK_BACK) walk.move = usualMove(day); // an ordinary minute changes too, but slowly
     this.#sql.exec('INSERT OR REPLACE INTO walks VALUES (?, ?, ?, ?, ?, ?, ?)', symbol, walk.last, walk.price, walk.near, walk.move, walk.until, walk.close);
   }
 
