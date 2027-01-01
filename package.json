@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Торговий бот-сигнальщик: котировки Pocket Option, аналіз і сигнали в Telegram для одного власника.",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.19"
   },
   "scripts": {
     "test": "node --test \"test/*.test.js\"",
