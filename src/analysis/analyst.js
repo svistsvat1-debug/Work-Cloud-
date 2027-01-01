@@ -12,18 +12,18 @@ const HOUR = 60 * MINUTE;
 const SHORTEST_RETURN = 1800; // seconds: shorter options give a return too little time
 const WORTH = 0.01; // a shorter option is taken when it promises almost as much as the best one
 // Payouts of OTC pairs wander between 20% and 92%. A low one reaches a good one within an hour about every second time.
-const PATIENCE = { payout: 85, hope: 0.5, wait: HOUR / 2 };
+const PATIENCE = { payout: 85, hope: 0.013 }; // hope: the chance of that within the next minute
 const CANDLES = 1000;
 const CANDLES_AT_ONCE = 450; // for a pair whose candles are not stored yet: more of them would take half a minute
 
 /** What a stake of 1 brings on average. */
 export const expectedValue = (chance, payout) => chance * (1 + payout / 100) - 1;
 
-/** Is it better to wait for a higher payout? What it may add is weighed against the risk that the pair returns meanwhile. */
+/** Is it better to wait for a higher payout? What the next minute may add is weighed against the risk that the pair returns in it. */
 function isEarly({ chance, value, expiry, asset, view }) {
   const gain = PATIENCE.hope * chance * Math.max(0, PATIENCE.payout - asset.payout) / 100;
-  const missed = 1 - (1 - view.back) ** (PATIENCE.wait / (expiry * 1000));
-  return gain > missed * value;
+  const risk = -Math.log(1 - view.back) / (expiry / 60);
+  return gain > risk * value;
 }
 
 export class Analyst {
