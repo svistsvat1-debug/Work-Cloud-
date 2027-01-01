@@ -1,6 +1,6 @@
 const DEMO_URLS = [
-  "https://try-demo-eu.po.market/socket.io/?EIO=4&transport=websocket",
   "https://demo-api-eu.po.market/socket.io/?EIO=4&transport=websocket",
+  "https://try-demo-eu.po.market/socket.io/?EIO=4&transport=websocket",
 ];
 
 export function normalizeAuth(raw) {
@@ -8,7 +8,7 @@ export function normalizeAuth(raw) {
   if (!value) return "";
   if (value.startsWith("42")) return value;
   if (value.startsWith("[")) return "42" + value;
-  return "42" + JSON.stringify(["auth", { session: value, isDemo: 1, uid: 0, platform: 1, isFastHistory: true }]);
+  return "42" + JSON.stringify(["auth", { session: value, isDemo: 1, uid: 136777537, platform: 1, isFastHistory: true }]);
 }
 
 export async function loadPocketSnapshot(authFrame, pairLimit = 6) {
@@ -59,7 +59,9 @@ async function openSocket(url) {
   const inbox = [];
   const waiters = [];
   let chain = Promise.resolve();
+  let closed = false;
   socket.binaryType = "arraybuffer";
+  socket.heldAssets = [];
   socket.addEventListener("message", (event) => {
     chain = chain.then(async () => {
       const text = await asText(event.data);
@@ -72,16 +74,26 @@ async function openSocket(url) {
       else inbox.push(text);
     }).catch(() => {});
   });
+  socket.addEventListener("close", () => {
+    closed = true;
+    const waiter = waiters.shift();
+    if (waiter) waiter("");
+  });
   socket.accept();
   socket.nextMessage = (timeoutMs) => new Promise((resolve, reject) => {
     if (inbox.length) {
       resolve(inbox.shift());
       return;
     }
+    if (closed) {
+      reject(new Error("Pocket Option закрив з'єднання"));
+      return;
+    }
     const timer = setTimeout(() => reject(new Error("Pocket Option не відповів вчасно")), timeoutMs);
     waiters.push((text) => {
       clearTimeout(timer);
-      resolve(text);
+      if (!text && closed) reject(new Error("Pocket Option закрив з'єднання"));
+      else resolve(text);
     });
   });
   return socket;
@@ -97,6 +109,7 @@ async function handshake(socket, authFrame) {
   const deadline = Date.now() + 10000;
   while (Date.now() < deadline) {
     const text = await socket.nextMessage(5000);
+    if (extractRows(text)) socket.heldAssets.push(text);
     if (text.includes("NotAuthorized")) throw new Error("Pocket Option відхилив ключ сесії");
     if (text.includes("successauth")) return;
   }
@@ -104,6 +117,10 @@ async function handshake(socket, authFrame) {
 }
 
 async function waitForAssets(socket) {
+  for (const text of socket.heldAssets || []) {
+    const rows = extractRows(text);
+    if (rows) return rows.map(parseAsset).filter(Boolean);
+  }
   const deadline = Date.now() + 8000;
   while (Date.now() < deadline) {
     const text = await readPayload(socket, 4000);
