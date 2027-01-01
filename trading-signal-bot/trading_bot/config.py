@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     pocket_option_demo: bool = True
     quote_source: str = "pocket"
     admin_ids: str = ""
-    candle_limit: int = 500
+    candle_limit: int = 1000
     min_candidate_score: float = 68.0
     quote_refresh_seconds: int = 180
     data_dir: Path = Field(default=ROOT_DIR / "data")

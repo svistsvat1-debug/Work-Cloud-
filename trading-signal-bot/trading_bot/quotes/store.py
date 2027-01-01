@@ -14,15 +14,17 @@ class CandleStore:
 
     async def upsert(self, series: PairSeries) -> None:
         trimmed = series.candles_1m[-self.maxlen :]
-        stored = PairSeries(
-            symbol=series.symbol,
-            source=series.source,
-            candles_1m=trimmed,
-            payout=series.payout,
-            updated_at=utcnow(),
-        )
         async with self._lock:
-            self._series[series.symbol] = stored
+            previous = self._series.get(series.symbol)
+            higher = series.higher_tf or (previous.higher_tf if previous else {})
+            self._series[series.symbol] = PairSeries(
+                symbol=series.symbol,
+                source=series.source,
+                candles_1m=trimmed,
+                payout=series.payout,
+                updated_at=utcnow(),
+                higher_tf=higher,
+            )
 
     async def clear(self) -> None:
         async with self._lock:

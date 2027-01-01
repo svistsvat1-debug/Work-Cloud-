@@ -4,7 +4,7 @@ export function pickSignal(seriesList, knowledge) {
     const candidate = analyze(series);
     if (candidate) ranked.push(candidate);
   }
-  ranked.sort((a, b) => Number(b.isOtc) - Number(a.isOtc) || b.payout - a.payout || b.score - a.score);
+  ranked.sort((a, b) => b.score - a.score || b.payout - a.payout);
   const best = ranked[0];
   if (!best || best.score < 58) {
     return {

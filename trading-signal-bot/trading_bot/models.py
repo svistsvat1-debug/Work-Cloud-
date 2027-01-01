@@ -50,6 +50,7 @@ class PairSeries:
     candles_1m: list[Candle]
     payout: float | None = None
     updated_at: datetime = field(default_factory=utcnow)
+    higher_tf: dict[str, list[Candle]] = field(default_factory=dict)
 
     @property
     def last_price(self) -> float | None:

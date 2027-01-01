@@ -23,8 +23,8 @@ from trading_bot.models import Candle
 logger = logging.getLogger(__name__)
 
 DEMO_URLS = [
-    "wss://try-demo-eu.po.market/socket.io/?EIO=4&transport=websocket",
     "wss://demo-api-eu.po.market/socket.io/?EIO=4&transport=websocket",
+    "wss://try-demo-eu.po.market/socket.io/?EIO=4&transport=websocket",
 ]
 REAL_URLS = [
     "wss://api-eu.po.market/socket.io/?EIO=4&transport=websocket",
@@ -134,7 +134,11 @@ class PocketOptionQuotes:
         await self._ws.send(_guest_auth() if self.guest else _normalize_ssid(self.ssid))
         deadline = asyncio.get_running_loop().time() + 10
         while asyncio.get_running_loop().time() < deadline:
-            raw = await asyncio.wait_for(self._ws.recv(), timeout=5)
+            try:
+                raw = await asyncio.wait_for(self._ws.recv(), timeout=5)
+            except asyncio.TimeoutError:
+                continue
+            await self._handle_message(raw)
             text = _as_text(raw)
             if "NotAuthorized" in text:
                 raise ConnectionError("Pocket Option rejected the session")
@@ -375,7 +379,7 @@ def _normalize_ssid(ssid: str) -> str:
         return value
     if value.startswith("["):
         return "42" + value
-    auth = {"session": value, "isDemo": 1, "uid": 0, "platform": 1, "isFastHistory": True}
+    auth = {"session": value, "isDemo": 1, "uid": 136777537, "platform": 1, "isFastHistory": True}
     return "42" + json.dumps(["auth", auth])
 
 

@@ -23,7 +23,7 @@ def test_rank_returns_limited_sorted_list() -> None:
         assert ranked[0].score >= ranked[1].score
 
 
-def test_rank_prefers_otc_and_higher_payout() -> None:
+def test_rank_prefers_confidence_then_higher_payout() -> None:
     candles = make_trend_candles(bullish=True)
     universe = [
         PairSeries(symbol="EURUSD", source="test", candles_1m=candles, payout=92),
@@ -32,5 +32,43 @@ def test_rank_prefers_otc_and_higher_payout() -> None:
     ]
     ranked = rank_candidates(universe, min_score=20, limit=3)
     assert ranked
-    assert ranked[0].symbol == "GBPUSD_otc"
+    assert ranked[0].score >= ranked[-1].score
+    top_score = ranked[0].score
+    same = [item for item in ranked if item.score == top_score]
+    assert same[0].metrics["payout"] >= same[-1].metrics["payout"]
     assert ranked[0].metrics["payout"] == 92
+    assert all(item.metrics["payout"] >= 70 for item in ranked)
+
+
+def test_higher_confidence_beats_higher_payout() -> None:
+    strong = make_trend_candles(bullish=True)
+    weak = make_trend_candles(bullish=True, step=0.00004)
+    universe = [
+        PairSeries(symbol="HIGHPAY", source="test", candles_1m=weak, payout=92),
+        PairSeries(symbol="HIGHCONF", source="test", candles_1m=strong, payout=85),
+    ]
+    ranked = rank_candidates(universe, min_score=20, limit=2)
+    assert ranked
+    assert ranked[0].symbol == "HIGHCONF"
+    assert ranked[0].score > ranked[-1].score or len(ranked) == 1
+
+
+def test_analysis_reads_timeframes_from_day_to_minute() -> None:
+    candles = make_trend_candles(n=1600, bullish=True)
+    series = PairSeries(
+        symbol="EURUSD_otc",
+        source="test",
+        candles_1m=candles,
+        payout=90,
+        higher_tf={
+            "1d": make_trend_candles(n=40, bullish=True, step=0.01),
+            "4h": make_trend_candles(n=40, bullish=True, step=0.004),
+            "1h": make_trend_candles(n=40, bullish=True, step=0.002),
+            "30m": make_trend_candles(n=40, bullish=True, step=0.001),
+        },
+    )
+    candidate = analyze_pair(series)
+    assert candidate is not None
+    assert candidate.metrics["timeframes"] == "1d,4h,1h,30m,15m,5m,1m"
+    assert any("Експірація" in reason for reason in candidate.reasons)
+    assert any("Структура від старшого" in reason for reason in candidate.reasons)

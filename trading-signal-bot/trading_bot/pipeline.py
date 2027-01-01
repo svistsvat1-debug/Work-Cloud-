@@ -31,6 +31,9 @@ class SignalPipeline:
 
     async def generate(self, chat_id: int | None = None) -> Signal:
         series = await self.quotes.snapshot()
+        if self.quotes.active_source == "pocket_option" and not any(item.higher_tf for item in series):
+            await self.quotes.wait_higher_timeframes(20)
+            series = await self.quotes.snapshot()
         if self.settings.quote_source.lower().strip() == "pocket" and (
             self.quotes.active_source != "pocket_option" or not series
         ):

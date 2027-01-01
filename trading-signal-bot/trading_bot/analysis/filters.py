@@ -38,19 +38,30 @@ def analyze_timeframe(candles, timeframe: str) -> TimeframeView | None:
     )
 
 
+TIMEFRAMES = (
+    ("1d", 1440),
+    ("4h", 240),
+    ("1h", 60),
+    ("30m", 30),
+    ("15m", 15),
+    ("5m", 5),
+    ("1m", 1),
+)
+
+
 def analyze_pair(series: PairSeries, pattern_weights: dict[str, float] | None = None) -> Candidate | None:
     candles_1m = series.candles_1m
     if len(candles_1m) < 80:
         return None
-    candles_5m = resample_candles(candles_1m, 5)
-    candles_15m = resample_candles(candles_1m, 15)
-    view_1m = analyze_timeframe(candles_1m, "1m")
-    view_5m = analyze_timeframe(candles_5m, "5m")
-    view_15m = analyze_timeframe(candles_15m, "15m")
+    views = _timeframe_views(series)
+    view_1m = views.get("1m")
+    view_5m = views.get("5m")
+    view_15m = views.get("15m")
     if not view_1m or not view_5m or not view_15m:
         return None
 
     patterns = detect_patterns(candles_1m)
+    candles_5m = resample_candles(candles_1m, 5)
     supports, resistances = swing_levels(candles_5m, lookback=50)
     price = candles_1m[-1].close
     support = nearest_level(price, supports)
@@ -66,6 +77,8 @@ def analyze_pair(series: PairSeries, pattern_weights: dict[str, float] | None = 
     bear_score, bear_reasons = _score_side(
         "PUT", view_15m, view_5m, view_1m, patterns, price, support, resistance, atr_pct, volume_ratio
     )
+    bull_score, bull_reasons = _apply_senior_trend("CALL", views, bull_score, bull_reasons)
+    bear_score, bear_reasons = _apply_senior_trend("PUT", views, bear_score, bear_reasons)
 
     weights = pattern_weights or {}
     bull_score *= _pattern_multiplier(patterns, weights, bullish=True)
@@ -85,14 +98,11 @@ def analyze_pair(series: PairSeries, pattern_weights: dict[str, float] | None = 
     wanted = direction_trend(direction)
     if not view_15m.trend.startswith(wanted) or view_5m.trend.startswith("down" if direction == "CALL" else "up"):
         return None
+    if _senior_opposes(direction, views):
+        return None
 
-    expiration = 5
-    if view_1m.trend.startswith(wanted) and abs(view_1m.macd_hist) > 0:
-        expiration = 3
-    elif view_15m.trend in {"up", "down"}:
-        expiration = 5
-    else:
-        expiration = 15
+    expiration, expiry_reason = _expiration(direction, views)
+    reasons = [expiry_reason, _structure_reason(views), *reasons]
 
     payout = float(series.payout or 0)
     is_otc = series.symbol.endswith("_otc")
@@ -100,12 +110,7 @@ def analyze_pair(series: PairSeries, pattern_weights: dict[str, float] | None = 
         reasons.append(f"Виплата Pocket Option: {payout:.0f}%.")
     if is_otc:
         reasons.append("OTC-пара Pocket Option.")
-        score += 4
-    if payout >= 85:
-        score += 8
-    elif payout >= 75:
-        score += 4
-    elif 0 < payout < 60:
+    if 0 < payout < 60:
         score -= 10
 
     return Candidate(
@@ -113,13 +118,18 @@ def analyze_pair(series: PairSeries, pattern_weights: dict[str, float] | None = 
         direction=direction,  # type: ignore[arg-type]
         score=round(score, 2),
         expiration_min=expiration,
-        reasons=reasons[:8],
+        reasons=reasons[:10],
         patterns=patterns,
         metrics={
             "price": round(price, 6),
+            "trend_1d": views["1d"].trend if "1d" in views else "none",
+            "trend_4h": views["4h"].trend if "4h" in views else "none",
+            "trend_1h": views["1h"].trend if "1h" in views else "none",
+            "trend_30m": views["30m"].trend if "30m" in views else "none",
             "trend_15m": view_15m.trend,
             "trend_5m": view_5m.trend,
             "trend_1m": view_1m.trend,
+            "timeframes": ",".join(name for name, _ in TIMEFRAMES if name in views),
             "rsi_5m": round(view_5m.rsi, 2),
             "rsi_1m": round(view_1m.rsi, 2),
             "atr_pct": round(atr_pct, 4),
@@ -140,6 +150,65 @@ def direction_trend(direction: str) -> str:
     return "up" if direction == "CALL" else "down"
 
 
+def _timeframe_views(series: PairSeries) -> dict[str, TimeframeView]:
+    views: dict[str, TimeframeView] = {}
+    for name, minutes in TIMEFRAMES:
+        candles = series.higher_tf.get(name) if name in {"30m", "1h", "4h", "1d"} else None
+        if not candles:
+            candles = series.candles_1m if minutes == 1 else resample_candles(series.candles_1m, minutes)
+        view = analyze_timeframe(candles, name)
+        if view:
+            views[name] = view
+    return views
+
+
+def _apply_senior_trend(
+    direction: str,
+    views: dict[str, TimeframeView],
+    score: float,
+    reasons: list[str],
+) -> tuple[float, list[str]]:
+    wanted = direction_trend(direction)
+    weights = {"1d": 18, "4h": 14, "1h": 12, "30m": 8}
+    for name, weight in weights.items():
+        view = views.get(name)
+        if view is None:
+            continue
+        if view.trend.startswith(wanted):
+            score += weight
+            reasons.append(f"Тренд {name} у бік угоди ({view.trend}).")
+        elif view.trend.startswith("down" if wanted == "up" else "up"):
+            score -= weight
+    return score, reasons
+
+
+def _senior_opposes(direction: str, views: dict[str, TimeframeView]) -> bool:
+    wanted = direction_trend(direction)
+    opposite = "down" if wanted == "up" else "up"
+    for name in ("1d", "4h", "1h"):
+        view = views.get(name)
+        if view and view.trend.startswith(opposite):
+            return True
+    return False
+
+
+def _expiration(direction: str, views: dict[str, TimeframeView]) -> tuple[int, str]:
+    wanted = direction_trend(direction)
+    view_1m = views["1m"]
+    view_5m = views["5m"]
+    view_15m = views["15m"]
+    if view_1m.trend.startswith(wanted) and view_5m.trend.startswith(wanted) and abs(view_1m.macd_hist) > 0:
+        return 3, "Експірація 3 хв: тренд 1m і 5m уже в бік угоди, імпульс короткий."
+    if view_15m.trend.startswith(wanted) and view_5m.trend.startswith(wanted):
+        return 5, "Експірація 5 хв: тренд 15m і 5m збігаються, руху треба трохи більше часу."
+    return 15, "Експірація 15 хв: старший тренд є, а молодший таймфрейм ще наздоганяє напрямок."
+
+
+def _structure_reason(views: dict[str, TimeframeView]) -> str:
+    parts = [f"{name} {views[name].trend}" for name, _ in TIMEFRAMES if name in views]
+    return "Структура від старшого до молодшого: " + ", ".join(parts) + "."
+
+
 def rank_candidates(
     series_list: list[PairSeries],
     min_score: float = 55.0,
@@ -156,9 +225,8 @@ def rank_candidates(
             ranked.append(candidate)
     ranked.sort(
         key=lambda item: (
-            0 if str(item.metrics.get("otc")) == "yes" else 1,
-            -float(item.metrics.get("payout") or 0),
             -item.score,
+            -float(item.metrics.get("payout") or 0),
         )
     )
     return ranked[:limit]
