@@ -226,7 +226,8 @@ export class SignalBot {
       }
       const { candidate, opinion } = found;
       const signal = this.#writeDown(candidate, { message, ...(opinion ? { opinion } : {}) });
-      const show = thought => this.#telegram.edit(chat, message, say.signalText(signal, candidate.asset, { ...this.#settings, opinion: thought }), [[['🔁 Інший сигнал', 'signal'], ['📅 Розклад', 'plan']]]);
+      const next = candidate.kind === 'technical' ? this.#nextStrong()[0] : null;
+      const show = thought => this.#telegram.edit(chat, message, say.signalText(signal, candidate.asset, { ...this.#settings, opinion: thought, next }), [[['🔁 Інший сигнал', 'signal'], ['📅 Розклад', 'plan']]]);
       await show(opinion);
       if (candidate.kind === 'return') {
         const thought = await this.#opinion([candidate]);

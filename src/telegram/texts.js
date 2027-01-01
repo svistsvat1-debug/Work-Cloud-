@@ -48,8 +48,8 @@ const word = side => (side > 0 ? 'ВГОРУ' : 'ВНИЗ');
 const MARKS = { return: '🟢', technical: '⚪️' };
 const title = asset => escape(asset.name);
 
-/** The signal itself. `opinion`: what Gemini thinks, when it has answered. */
-export function signalText(signal, asset, { zone, now = signal.t, opinion = null }) {
+/** The signal itself. `opinion`: what Gemini thinks, when it has answered; `next`: the nearest strong moment of Analyst.plan(). */
+export function signalText(signal, asset, { zone, now = signal.t, opinion = null, next = null }) {
   const { kind, side, chance, closes, t, details } = signal;
   const lines = [
     `${MARKS[kind]} <b>${title(asset)} ${arrow(side)} ${word(side)}</b>`,
@@ -60,6 +60,7 @@ export function signalText(signal, asset, { zone, now = signal.t, opinion = null
     ...(kind === 'return' ? returnReason(details, asset) : technicalReason(details)),
   ];
   if (opinion) lines.push('', opinionText(opinion));
+  if (next) lines.push('', `🟢 Найближчий сильний момент: ${moment(next.at, zone, now)}, ${title(next.asset)} ${arrow(next.side)} ${percent(next.chance)}.`);
   return lines.join('\n');
 }
 

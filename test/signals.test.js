@@ -147,7 +147,8 @@ test('про сигнал попросили одразу після запус�
 });
 
 test('кнопка «Сигнал» завжди відповідає, розбір пари працює', async () => {
-  const { telegram, cycle, run, bot } = start({ broker: new FakeBroker({ pairs: PAIRS }) });
+  const walks = { CHFJPY_otc: [WEDNESDAY - 9 * DAY, 1, 0, 0.002, WEDNESDAY - HOUR, 1.1] }; // its time will come on Friday
+  const { telegram, cycle, run, bot } = start({ broker: lateWalk(Infinity).broker, walks });
   await cycle();
   telegram.write('/start');
   await run(WEDNESDAY + 5 * MINUTE);
@@ -157,6 +158,7 @@ test('кнопка «Сигнал» завжди відповідає, розб�
   assert.ok(/⚪️ <b>/.test(answer.text) || /не показує сетапу/.test(answer.text), answer.text);
   if (answer.text.includes('⚪️')) {
     assert.match(answer.text, /доведеної переваги немає/);
+    assert.match(answer.text, /🟢 Найближчий сильний момент: пт, 08\.01, .+ CHFJPY OTC ⬇️ 60%/);
     assert.equal(bot.journal.open().length, 1);
   }
   telegram.write('eur/usd');
