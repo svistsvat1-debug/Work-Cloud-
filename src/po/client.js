@@ -30,7 +30,7 @@ export class TerminalClient {
   ready = false;
   frames = 0; // received frames: Cloudflare bills them
 
-  #openSocket; #now; #on; #limits;
+  #openSocket; #now; #on; #limits; #overflow;
   #socket = null;
   #decoder = new PacketDecoder();
   #queue = []; // history requests waiting for their turn
@@ -48,10 +48,13 @@ export class TerminalClient {
    * @param {object} options
    * @param {() => Promise<WebSocket>} options.openSocket opens a WebSocket that delivers binary frames as ArrayBuffer
    * @param {{ market?: (event: object, receivedAt: number) => void, close?: (reason: string) => void }} [options.on]
+   * @param {() => Promise<TerminalClient>} [options.overflow] the connection that takes the requests above the quota;
+   *   without it they wait for the next minute
    */
-  constructor({ openSocket, on = {}, now = Date.now, answerTimeoutMs = 6000, signInTimeoutMs = 12_000 }) {
+  constructor({ openSocket, on = {}, overflow = null, now = Date.now, answerTimeoutMs = 6000, signInTimeoutMs = 12_000 }) {
     this.#openSocket = openSocket;
     this.#on = on;
+    this.#overflow = overflow;
     this.#now = now;
     this.#limits = { answerTimeoutMs, signInTimeoutMs };
   }
@@ -92,15 +95,20 @@ export class TerminalClient {
     for (let attempt = 1; ; attempt++) {
       try {
         return await new Promise((resolve, reject) => {
-          if (!this.ready) return reject(new Error('немає з\'єднання'));
           const rows = period === 1 ? offset * 2 : offset / period; // most pairs tick twice a second
-          this.#queue.push({ symbol, time: toServerSeconds(before), offset, period, rows, resolve, reject });
-          this.#pump();
+          this.take([{ symbol, time: toServerSeconds(before), offset, period, rows, resolve, reject }]);
         });
       } catch (error) {
         if (!this.ready || attempt === 3) throw error;
       }
     }
+  }
+
+  /** Accepts requests of its own or of another connection. */
+  take(requests) {
+    if (this.ready) this.#queue.push(...requests);
+    else for (const { reject } of requests) reject(new Error('немає з\'єднання'));
+    this.#pump();
   }
 
   /** Sends queued requests as fast as the limits allow. */
@@ -111,7 +119,9 @@ export class TerminalClient {
       const minute = Math.floor((now - TURN_MS) / MINUTE);
       while (this.#sentAt.length && Math.floor((this.#sentAt[0] + TURN_MS) / MINUTE) < minute) this.#sentAt.shift();
       if (this.#sentAt.length >= QUOTA) {
-        this.#pumpTimer = setTimeout(() => this.#pump(), (minute + 1) * MINUTE + TURN_MS - now);
+        const surplus = this.#overflow && this.#queue.splice(0);
+        if (surplus) this.#overflow().then(client => client.take(surplus), () => this.take(surplus));
+        else this.#pumpTimer = setTimeout(() => this.#pump(), (minute + 1) * MINUTE + TURN_MS - now);
         return;
       }
       this.#sentAt.push(now);

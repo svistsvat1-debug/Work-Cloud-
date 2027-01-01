@@ -60,7 +60,7 @@ export class Recorder {
       left -= await this.#saveBlocks(symbols, left);
       left -= await this.#book.load(symbols, left);
     } finally {
-      this.#feed.endBulk(); // the next one starts with a full quota and never has to wait for it
+      this.#feed.closeExtra(); // the next ones start with a full quota and never have to wait for it
     }
     this.#clean();
   }

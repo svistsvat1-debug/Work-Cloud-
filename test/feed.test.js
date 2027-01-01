@@ -43,6 +43,22 @@ test('ліміт сервера (120 запитів за хвилину) не п
   }
 });
 
+test('коли запити хвилини вичерпано, термінове не чекає наступної, а йде окремим з\'єднанням', async () => {
+  const broker = new FakeBroker();
+  const feed = await startFeed(broker);
+  const startedAt = Date.now(), from = startedAt - 20 * MINUTE;
+  const ask = n => during(Promise.all(Array.from({ length: n }, () => feed.ticksBetween('EURUSD_otc', from, from + MINUTE))));
+  for (const ticks of await ask(200)) assertSameTicks(ticks, broker.ticks(from, from + MINUTE - 1));
+  assert.ok(Date.now() - startedAt < 15 * SECOND, `відповідь прийшла через ${(Date.now() - startedAt) / SECOND} с`);
+  assert.equal(broker.sockets.length, 2);
+
+  const answers = ask(50);
+  feed.closeExtra(); // the minute cycle does this whenever it has finished, even if somebody else is still waiting
+  for (const ticks of await answers) assertSameTicks(ticks, broker.ticks(from, from + MINUTE - 1));
+  broker.online = false; // no second connection now: the main one has to do it all
+  assert.equal((await ask(150)).length, 150);
+});
+
 test('втрачена відповідь запитується ще раз', async () => {
   const broker = new FakeBroker();
   const client = await connectClient(broker);

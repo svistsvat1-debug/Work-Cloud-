@@ -31,6 +31,7 @@ export class QuoteFeed {
   #history; // requests and payouts
   #stream = null; // live ticks; the server cannot unsubscribe, so it has a connection of its own
   #bulk = null; // long downloads, opened when there is something to download
+  #spare = null; // what exceeds the quota of the first one: nobody should wait for the next minute
   #watched = new Set();
   #pairs = new Map();
   #streamEpoch = 0; // grows each time the stream breaks
@@ -54,7 +55,8 @@ export class QuoteFeed {
     this.#onTicks = onTicks;
     this.#onAssets = onAssets;
     this.#clientOptions = { openSocket, now, on: { market: (event, receivedAt) => this.#receive(event, receivedAt) } };
-    this.#history = new Link({ client: this.#clientOptions, log });
+    const overflow = () => (this.#spare ??= new Link({ client: this.#clientOptions, log })).client();
+    this.#history = new Link({ client: { ...this.#clientOptions, overflow }, log });
   }
 
   /** Connects, waits for the list of pairs and makes sure that the quotes can be trusted. */
@@ -71,24 +73,26 @@ export class QuoteFeed {
   stop() {
     this.#history.close();
     this.#stream?.close();
-    this.endBulk();
+    this.closeExtra();
   }
 
   /**
    * A connection for direct requests. The server limits every connection separately, so nothing urgent has to wait:
-   * long downloads use the bulk one, watched pairs the one of their stream, everything else the main one.
+   * long downloads use the bulk one, watched pairs the one of their stream, everything else the main one, whose
+   * surplus goes to a spare one.
    */
   client({ symbol, bulk = false } = {}) {
     if (bulk) return (this.#bulk ??= new Link({ client: this.#clientOptions, log: this.#log })).client();
     return (this.#stream && this.#watched.has(symbol) ? this.#stream : this.#history).client();
   }
 
-  /** Closes the connection for long downloads; the next download opens a new one. */
-  endBulk() {
-    if (!this.#bulk) return;
-    this.#bulk.close();
-    this.#oldFrames += this.#bulk.frames;
-    this.#bulk = null;
+  /** Closes the connections that are not always needed; whoever needs one again opens a new one. */
+  closeExtra() {
+    for (const link of [this.#bulk, this.#spare]) {
+      link?.close();
+      this.#oldFrames += link?.frames ?? 0;
+    }
+    this.#bulk = this.#spare = null;
   }
 
   /** Pairs that can be traded right now, the best payout first. */
@@ -240,7 +244,7 @@ export class QuoteFeed {
       streaming: this.#stream?.ready ?? false,
       watched: [...this.#watched],
       lagMs: lags.length ? { median: at(0.5), p95: at(0.95), max: at(1), ticks: lags.length } : null,
-      frames: this.#oldFrames + this.#history.frames + (this.#stream?.frames ?? 0) + (this.#bulk?.frames ?? 0),
+      frames: this.#oldFrames + this.#history.frames + (this.#stream?.frames ?? 0) + (this.#bulk?.frames ?? 0) + (this.#spare?.frames ?? 0),
     };
   }
 

@@ -56,7 +56,7 @@ async function saveWalks() {
     for (;;) {
       const started = Date.now();
       const requests = await watch.catchUp(110);
-      feed.endBulk();
+      feed.closeExtra();
       const { known, total } = watch.progress();
       console.log(`Запитів: ${requests}, відомо пар: ${known} з ${total}`);
       if (known === total) break;
