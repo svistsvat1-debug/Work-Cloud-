@@ -67,7 +67,7 @@ function readLevels(x) {
       return touches >= 3 ? sum / touches : NaN;
     };
     const support = near(l[i]), resistance = near(h[i]);
-    bounce[i] = (rejects(x, i, support, tolerance) === 1 && 1) || (rejects(x, i, resistance, tolerance) === -1 && -1) || 0;
+    bounce[i] = (rejects(x, i, support, tolerance) === 1) - (rejects(x, i, resistance, tolerance) === -1); // both at once say nothing
     const passed = near((c[i] + c[i - 1]) / 2);
     const side = Math.abs(c[i] - c[i - 1]) > range[i] ? sign(c[i] - c[i - 1]) : 0;
     if (side && side * (c[i] - passed) > tolerance && side * (c[i - 1] - passed) < 0) {

@@ -1,0 +1,174 @@
+// The whole bot from the broker to Telegram: a strong signal, the return, the result, the buttons.
+
+import { afterEach, beforeEach, mock, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { openStorage } from '../cli/sqlite.js';
+import { Bot } from '../src/bot.js';
+import { nextCycle } from '../src/quotes/recorder.js';
+import { FakeBroker, during, pass, startClock } from './fake-broker.js';
+import { FakeTelegram } from './fake-telegram.js';
+
+const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+const WEDNESDAY = Date.UTC(2027, 0, 6, 12, 0, 20);
+const PAIRS = { CHFJPY_otc: 92, CHFJPY: 51, EURUSD_otc: 90 };
+
+beforeEach(() => startClock(WEDNESDAY));
+afterEach(() => mock.timers.reset());
+
+/** An OTC pair that has been walking on its own for 11.6 days, 10% above the real price, and returns at `returnsAt`. */
+function lateWalk(returnsAt) {
+  const broker = new FakeBroker({ pairs: PAIRS });
+  broker.shift = (t, symbol) => (symbol === 'CHFJPY_otc' && t < returnsAt ? 0.1 : 0);
+  const walks = { CHFJPY_otc: [WEDNESDAY - 11.6 * DAY, 1, 0, 0.002, WEDNESDAY - HOUR, 1.1] };
+  return { broker, walks };
+}
+
+function start({ broker, walks = {}, sql = openStorage(), secrets = {}, telegram = new FakeTelegram() }) {
+  const problems = [];
+  const bot = new Bot({ sql, walks, openSocket: broker.openSocket, fetch: telegram.fetch, secrets: { TELEGRAM_BOT_TOKEN: 'token', ...secrets }, log: text => problems.push(text) });
+  const cycle = () => during(bot.update().then(() => bot.work()).catch(error => problems.push(error.message)));
+  const run = async until => {
+    while (nextCycle(Date.now()) < until) {
+      await pass(nextCycle(Date.now()) - Date.now(), 500);
+      await cycle();
+    }
+  };
+  return { bot, telegram, problems, cycle, run };
+}
+
+test('сильний сигнал приходить сам, повернення видно одразу, результат – у момент закриття', async () => {
+  const returnsAt = WEDNESDAY + 90 * MINUTE;
+  const { telegram, cycle, run, bot, problems } = start(lateWalk(returnsAt));
+  await cycle();
+  telegram.write('/start');
+  await run(WEDNESDAY + 10 * MINUTE);
+  const signal = [...telegram.messages].find(([, { text }]) => text.includes('🟢 <b>CHFJPY OTC'));
+  assert.ok(signal, telegram.texts.join('\n---\n'));
+  const [id, { text }] = signal;
+  assert.match(text, /⬇️ ВНИЗ/);
+  assert.match(text, /4 години/);
+  assert.match(text, /Ймовірність <b>70%/); // four of the last 9.6 hours: a return comes with 42%, otherwise it is a coin
+  const sentAt = bot.journal.last(1)[0].t;
+
+  await run(returnsAt + 2 * MINUTE);
+  const note = telegram.last;
+  assert.match(note.text, /⚡️ CHFJPY OTC щойно повернулась/);
+  assert.equal(note.replyTo, id);
+
+  await run(sentAt + 4 * HOUR - MINUTE);
+  assert.equal(telegram.last, note, 'доки угода відкрита, нових сигналів на цю пару немає');
+  await run(sentAt + 4 * HOUR + 2 * MINUTE);
+  assert.match(telegram.last.text, /✅ Плюс – CHFJPY OTC ⬇️: 1,10\d* → /);
+  assert.equal(telegram.last.replyTo, id);
+  assert.deepEqual(bot.journal.open(), []);
+  assert.equal(bot.journal.stats('return').wins, 1);
+  assert.deepEqual(problems.filter(problem => !/повернення до ринкової|Урок за добу/.test(problem)), []);
+});
+
+test('бот відповідає лише власнику: тому, хто перший натиснув Start', async () => {
+  const sql = openStorage();
+  const broker = new FakeBroker({ pairs: PAIRS });
+  const first = start({ broker, sql });
+  await first.cycle();
+  first.telegram.write('/stats', 99); // a stranger before the owner: only /start makes an owner
+  await pass(500);
+  assert.equal(first.telegram.messages.size, 0);
+  first.telegram.write('/start');
+  await pass(500);
+  assert.match(first.telegram.texts[0], /Торговий бот-сигнальщик/);
+  const seen = first.telegram.messages.size;
+  first.telegram.write('/start', 99);
+  first.telegram.write('📈 Сигнал', 99);
+  await pass(500);
+  assert.equal(first.telegram.messages.size, seen);
+  first.bot.stop();
+
+  const again = start({ broker, sql }); // after a restart the bot still knows its owner and what it has read
+  await again.cycle();
+  again.telegram.write('/stats', 99);
+  again.telegram.write('/stats');
+  await pass(60_000);
+  assert.equal(again.telegram.messages.size, 0, 'номери повідомлень, які бот уже бачив, не читаються вдруге');
+});
+
+test('кнопки: час, налаштування, правила; вибір переживає перезапуск', async () => {
+  const sql = openStorage();
+  const broker = new FakeBroker({ pairs: PAIRS });
+  const { bot, telegram, cycle } = start({ broker, sql });
+  await cycle();
+  const say = async text => { telegram.write(text); await pass(500); };
+  const press = async label => { telegram.press(label); await pass(500); };
+  await say('/start');
+  await press('Лондон 12:0');
+  assert.match(telegram.last.text, /Налаштування/);
+  assert.match(JSON.stringify(telegram.last.buttons), /Лондон, 12:0/);
+  await press('Автосигнали: увімкнено');
+  assert.match(JSON.stringify(telegram.last.buttons), /Автосигнали: вимкнено/);
+  await press('Сильний сигнал – від 60%');
+  assert.match(JSON.stringify(telegram.last.buttons), /від 65%/);
+
+  await say('📚 Правила');
+  await press('🏦 Smart Money');
+  await press('Імбаланс (FVG)');
+  assert.match(telegram.last.text, /M5: OTC/);
+  await press('‹ Назад');
+  await press('‹ До бази знань');
+  await press('Виплата вирішує');
+  assert.match(telegram.last.text, /52,1%/);
+
+  await say('💱 Пари');
+  assert.match(telegram.last.text, /92%  CHFJPY OTC/);
+  await say('📅 Розклад');
+  await say('📊 Статистика');
+  assert.match(telegram.last.text, /ще немає закритих/);
+  await say('що робити?');
+  assert.match(telegram.last.text, /потрібен ключ Gemini/);
+  bot.stop();
+  assert.equal(start({ broker, sql }).bot.memory.recall('settings').minChance, 0.65);
+});
+
+test('кнопка «Сигнал» завжди відповідає, розбір пари працює', async () => {
+  const { telegram, cycle, run, bot } = start({ broker: new FakeBroker({ pairs: PAIRS }) });
+  await cycle();
+  telegram.write('/start');
+  await run(WEDNESDAY + 5 * MINUTE);
+  telegram.write('📈 Сигнал');
+  await pass(5000);
+  const answer = telegram.last;
+  assert.ok(/⚪️ <b>/.test(answer.text) || /не показує сетапу/.test(answer.text), answer.text);
+  if (answer.text.includes('⚪️')) {
+    assert.match(answer.text, /доведеної переваги немає/);
+    assert.equal(bot.journal.open().length, 1);
+  }
+  telegram.write('eur/usd');
+  await pass(5000);
+  assert.match(telegram.last.text, /💱 <b>EURUSD OTC<\/b>/);
+  assert.match(telegram.last.text, /Тренд: M1/);
+});
+
+test('немає котировок: власник дізнається про це раз, а потім – що все гаразд', async () => {
+  const broker = new FakeBroker({ pairs: PAIRS });
+  const { telegram, cycle, run } = start({ broker });
+  await cycle();
+  telegram.write('/start');
+  await pass(500);
+  const before = telegram.messages.size;
+  broker.online = false;
+  broker.sockets.forEach(socket => socket.close());
+  await run(WEDNESDAY + 25 * MINUTE);
+  assert.equal(telegram.messages.size, before + 1);
+  assert.match(telegram.last.text, /немає котировок/);
+  broker.online = true;
+  await run(WEDNESDAY + 30 * MINUTE);
+  assert.match(telegram.last.text, /Котировки знову є/);
+});
+
+test('неправильний токен: бот працює далі й пояснює причину', async () => {
+  const telegram = new FakeTelegram();
+  telegram.refuse = () => ({ error_code: 401, description: 'Unauthorized' });
+  const { bot, cycle } = start({ broker: new FakeBroker({ pairs: PAIRS }), telegram });
+  await cycle();
+  assert.match(bot.problems().telegram, /TELEGRAM_BOT_TOKEN/);
+  assert.match(bot.problems().gemini, /GEMINI_API_KEY/);
+  assert.equal(bot.feed.active().length, 3);
+});

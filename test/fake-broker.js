@@ -8,8 +8,8 @@ import { buildCandles } from '../src/quotes/candles.js';
 export const START = Date.UTC(2027, 0, 1, 12, 0, 20);
 const SECOND = 1000, MINUTE = 60 * SECOND, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 const TICK_MS = 500;
-/** Ticks are rarer in the distant past, [since, step]: otherwise a thousand daily candles would take for ever. */
-const ERAS = [[-Infinity, 5 * MINUTE], [Date.UTC(2026, 11, 28), 20 * SECOND], [Date.UTC(2026, 11, 31, 22), TICK_MS]];
+/** Ticks are rarer in the distant past: otherwise a thousand daily candles would take for ever. [how long before the start, step] */
+const ERAS = [[Infinity, 5 * MINUTE], [4.5 * DAY, 20 * SECOND], [14 * HOUR, TICK_MS]];
 const utf8 = new TextEncoder();
 
 /** The price every pair has at a given tick. */
@@ -21,6 +21,7 @@ export class FakeBroker {
   ignores = () => false; // (request) => true: this history request stays without an answer
   late = () => 0; // (t) => ms: how long after its birth a tick appears in the history
   quiet = () => false; // (t, symbol) => true: this pair has no tick at this moment
+  shift = () => 0; // (t, symbol) => how far the price is from the usual one
   online = true;
 
   /** @param {{ pairs?: Record<string, number>, shiftMs?: number }} options pairs: symbol -> payout; shiftMs: server clock minus UTC */
@@ -28,6 +29,8 @@ export class FakeBroker {
     this.pairs = pairs;
     this.symbols = Object.keys(pairs);
     this.shiftMs = shiftMs;
+    const noon = Date.now() - (Date.now() % HOUR);
+    this.eras = ERAS.map(([before, step]) => [noon - before, step]);
     setInterval(() => this.#stream(), TICK_MS);
   }
 
@@ -41,9 +44,9 @@ export class FakeBroker {
   /** All ticks with from <= time <= to that exist by now, as [UTC ms, price]. */
   ticks(from, to, symbol = this.symbols[0]) {
     const out = [];
-    ERAS.forEach(([since, step], i) => {
-      const end = Math.min(to, Date.now(), (ERAS[i + 1]?.[0] ?? Infinity) - 1);
-      for (let t = Math.ceil(Math.max(from, since) / step) * step; t <= end; t += step) if (!this.quiet(t, symbol)) out.push([t, priceAt(t)]);
+    this.eras.forEach(([since, step], i) => {
+      const end = Math.min(to, Date.now(), (this.eras[i + 1]?.[0] ?? Infinity) - 1);
+      for (let t = Math.ceil(Math.max(from, since) / step) * step; t <= end; t += step) if (!this.quiet(t, symbol)) out.push([t, this.price(t, symbol)]);
     });
     return out;
   }
@@ -64,12 +67,14 @@ export class FakeBroker {
     return forming ? [...closed, forming] : closed;
   }
 
+  price(t, symbol) { return Math.round(1e5 * (priceAt(t) + this.shift(t, symbol))) / 1e5; }
+
   serverSeconds(t) { return (t + this.shiftMs) / 1000; }
 
   #stream() {
     const t = Math.floor(Date.now() / TICK_MS) * TICK_MS;
     for (const socket of this.sockets) {
-      for (const symbol of socket.subscribed) if (!this.quiet(t, symbol)) socket.event('updateStream', [[symbol, this.serverSeconds(t), priceAt(t)]]);
+      for (const symbol of socket.subscribed) if (!this.quiet(t, symbol)) socket.event('updateStream', [[symbol, this.serverSeconds(t), this.price(t, symbol)]]);
     }
   }
 }
@@ -140,7 +145,9 @@ class FakeSocket extends EventTarget {
 
 /** A row of updateAssets with the columns where the real server keeps them. */
 export function assetRow(symbol, payout, active = true) {
-  return [1, symbol, symbol, 'currency', 5, payout, 60, 30, 3, symbol.endsWith('_otc') ? 1 : 0, 0, 0, [], 0, active, [{ time: 60 }, { time: 300 }], 0, 5, 0];
+  const otc = symbol.endsWith('_otc');
+  const expiries = [60, 120, 180, 300, ...(otc ? [600, 900, 1800, 2700, 3600, 7200, 10_800, 14_400] : [])].map(time => ({ time }));
+  return [1, symbol, symbol.replace('_otc', ' OTC'), 'currency', 5, payout, 60, 30, 3, otc ? 1 : 0, 0, 0, [], 0, active, expiries, 0, 5, 0];
 }
 
 export function startClock(now = START) {
