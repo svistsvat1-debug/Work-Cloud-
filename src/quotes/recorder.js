@@ -13,7 +13,8 @@ export const GOOD_PAYOUT = 70;
 
 const MAX_REQUESTS = 100; // per cycle; the rest is a reserve for repeated requests and for the page
 const MAX_CURRENT = 90; // pairs refreshed every minute, the best payouts first
-const BACKLOG_MS = 11 * HOUR; // the broker keeps raw ticks for about 12 hours
+const BROKER_KEEPS_MS = 12 * HOUR; // raw ticks; older ones exist only in our record
+const BACKLOG_MS = 11 * HOUR; // how far back the record is completed after a start
 const KEEP_MS = 60 * DAY; // about 4 GB; the free plan stores 5 GB
 
 /** When to run next: just after a minute closes, as soon as its last ticks are certainly there. */
@@ -55,14 +56,19 @@ export class Recorder {
     if (Object.keys(changes).length) this.#archive.savePayouts(this.#now(), changes);
   }
 
-  /** All ticks with from <= time < to, from the record and, where it has none yet, from the feed. */
+  /**
+   * All ticks with from <= time < to, from the record and, where it has none yet, from the feed.
+   * A time nobody has any more is a RangeError: a hole must never look like a quiet market.
+   */
   async ticks(symbol, from, to) {
     const first = Math.floor(from / BLOCK_MS) * BLOCK_MS;
     const saved = new Set(this.#archive.blocks(symbol, first));
     const parts = [];
     for (let start = first; start < to; start += BLOCK_MS) {
       const range = [symbol, Math.max(from, start), Math.min(to, start + BLOCK_MS)];
-      parts.push(saved.has(start) ? this.#archive.ticks(...range) : this.#feed.ticksBetween(...range));
+      if (saved.has(start)) parts.push(this.#archive.ticks(...range));
+      else if (start > this.#now() - BROKER_KEEPS_MS) parts.push(this.#feed.ticksBetween(...range));
+      else throw new RangeError(`${symbol}: немає запису за пів години від ${new Date(start).toISOString()}`);
     }
     return (await Promise.all(parts)).flat();
   }

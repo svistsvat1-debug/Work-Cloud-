@@ -12,11 +12,16 @@ let chosen = decodeURIComponent(location.hash.slice(1)) || null;
 let candles = []; // [time, open, high, low, close]; the last one may still be forming
 let decimals = 0; // as many as the broker really sends
 let halfTrip = 0; // ms from the bot to this screen
+let lastTickAt = Infinity; // when the last tick arrived here
 let focused = null; // opening time of the candle under the pointer
 let chosenPrice; // the cell with the price of the chosen pair
 
 connect();
 setInterval(() => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify({ ping: performance.now() })), 10_000);
+setInterval(() => {
+  const silence = (performance.now() - lastTickAt) / 1000;
+  if (silence > 5) $('tick').textContent = `Нових тіків немає вже ${Math.round(silence)} с`;
+}, 1000);
 
 function connect() {
   socket = new WebSocket(`${location.protocol.replace('http', 'ws')}//${location.host}/live`);
@@ -38,6 +43,7 @@ function watch(symbol) {
   if (symbol !== chosen) {
     candles = [];
     decimals = 0;
+    lastTickAt = Infinity;
     $('price').textContent = '…';
     $('tick').textContent = 'Чекаю на перший тік';
     $('candles').tBodies[0].replaceChildren();
@@ -107,6 +113,7 @@ function showChart({ symbol, closed, forming }) {
 
 function showTicks({ symbol, ticks, sentAt }) {
   if (symbol !== chosen) return;
+  lastTickAt = performance.now();
   for (const [t, price] of ticks) {
     notePrecision(price);
     if (candles.length) addToCandles(t, price);

@@ -57,6 +57,8 @@ test('архів збирає кожен тік: і 11 годин до запу�
     assertSameTicks(await during(second.recorder.ticks(symbol, START, Date.now() - 2000)), broker.ticks(START, Date.now() - 2001), 'архів разом зі свіжими тіками');
   }
   assert.deepEqual([...first.problems, ...second.problems], []);
+  // What was never recorded is an error, not an empty market.
+  await assert.rejects(second.recorder.ticks('EURUSD_otc', START - 20 * HOUR, START), RangeError);
   // The pair that pays little costs one request per half-hour, not one per minute.
   const cheap = broker.requests.slice(sent).filter(([, symbol]) => symbol === 'TNDUSD_otc').length;
   assert.ok(cheap <= 5, `${cheap} запитів`);

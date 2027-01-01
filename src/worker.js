@@ -78,7 +78,7 @@ export class QuoteHub extends DurableObject {
     const { 0: browser, 1: page } = new WebSocketPair();
     page.accept();
     this.#pages.set(page, null);
-    page.addEventListener('message', event => this.#hear(page, JSON.parse(event.data)).catch(error => console.error(error)));
+    page.addEventListener('message', event => this.#hear(page, event.data).catch(error => console.error(error)));
     const leave = () => {
       if (this.#pages.delete(page)) this.#watchChosen().catch(error => console.error(error));
     };
@@ -89,10 +89,11 @@ export class QuoteHub extends DurableObject {
   }
 
   /** The page either measures its distance to us ({ ping }) or wants to see a pair live ({ watch }). */
-  async #hear(page, { ping, watch }) {
+  async #hear(page, message) {
+    const { ping, watch: symbol } = JSON.parse(message);
     if (ping) return send(page, { type: 'pong', ping });
-    if (!this.#feed.assets.has(watch)) return;
-    const symbol = watch;
+    await this.#feed.ready(); // a page can come back sooner than the bot has the list of pairs after a restart
+    if (!this.#feed.assets.has(symbol)) return;
     this.#pages.set(page, symbol);
     await Promise.all([this.#watchChosen(), this.#showChart(page, symbol)]);
     // By now the stream and the history have met without a gap, so the forming candle becomes exact as well.
@@ -137,9 +138,13 @@ export class QuoteHub extends DurableObject {
     const to = query.has('to') ? Date.parse(query.get('to')) : Date.now();
     const from = query.has('from') ? Date.parse(query.get('from')) : to - 60 * MINUTE;
     if (!symbol || !(from < to) || to - from > DAY) return new Response('Потрібні symbol, from і to, не більше доби', { status: 400 });
-    const ticks = await this.#recorder.ticks(symbol, from, to);
-    const csv = 'time,price\n' + ticks.map(([t, price]) => `${new Date(t).toISOString()},${price}\n`).join('');
-    return new Response(csv, { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="ticks.csv"` } });
+    try {
+      const ticks = await this.#recorder.ticks(symbol, from, to);
+      const csv = 'time,price\n' + ticks.map(([t, price]) => `${new Date(t).toISOString()},${price}\n`).join('');
+      return new Response(csv, { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="ticks.csv"' } });
+    } catch (error) {
+      return new Response(error.message, { status: error instanceof RangeError ? 404 : 502 });
+    }
   }
 }
 
