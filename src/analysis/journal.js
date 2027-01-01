@@ -1,0 +1,76 @@
+// The diary of signals: what was advised, at what price, and how it ended. The only honest judge of the bot.
+
+const MINUTE = 60_000;
+const DAY = 86_400_000;
+
+export class Journal {
+  #sql; #recorder; #now;
+
+  constructor({ sql, recorder, now = Date.now }) {
+    this.#sql = sql;
+    this.#recorder = recorder;
+    this.#now = now;
+    sql.exec(`CREATE TABLE IF NOT EXISTS signals (id INTEGER PRIMARY KEY, t INTEGER, closes INTEGER, symbol TEXT, kind TEXT, side INTEGER,
+      price REAL, payout INTEGER, chance REAL, details TEXT, result TEXT, closed REAL)`);
+    sql.exec('CREATE INDEX IF NOT EXISTS open_signals ON signals (closes) WHERE result IS NULL');
+  }
+
+  /** Writes a signal down and returns it with its number. */
+  add({ kind, asset, side, expiry, chance, price, details = {} }) {
+    const t = this.#now(), closes = t + expiry * 1000;
+    const [{ id }] = this.#sql.exec('INSERT INTO signals (t, closes, symbol, kind, side, price, payout, chance, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
+      t, closes, asset.symbol, kind, side, price, asset.payout, chance, JSON.stringify(details));
+    return this.get(id);
+  }
+
+  get(id) { return [...this.#sql.exec('SELECT * FROM signals WHERE id = ?', id)].map(read)[0] ?? null; }
+
+  /** Adds to the details of a signal, for example the message it was sent in. */
+  note(id, details) {
+    this.#sql.exec('UPDATE signals SET details = ? WHERE id = ?', JSON.stringify({ ...this.get(id).details, ...details }), id);
+  }
+
+  /** Signals still waiting for their result, the oldest first. */
+  open() { return [...this.#sql.exec('SELECT * FROM signals WHERE result IS NULL ORDER BY closes')].map(read); }
+
+  last(count) { return [...this.#sql.exec('SELECT * FROM signals ORDER BY id DESC LIMIT ?', count)].map(read); }
+
+  /** Finds out how the options that have ended came out, from our own ticks. Returns those settled now. */
+  async settle() {
+    const settled = [];
+    for (const signal of this.open()) {
+      const late = this.#now() - signal.closes;
+      if (late < 2000) break;
+      const closed = await this.#priceAt(signal.symbol, signal.closes).catch(() => null);
+      if (closed === null && late < 60 * MINUTE) continue; // the quotes may still come
+      const move = closed === null ? null : Math.sign(closed - signal.price) * signal.side;
+      const result = move === null ? 'unknown' : move > 0 ? 'win' : move < 0 ? 'loss' : 'tie';
+      this.#sql.exec('UPDATE signals SET result = ?, closed = ? WHERE id = ?', result, closed, signal.id);
+      settled.push({ ...signal, result, closed });
+    }
+    return settled;
+  }
+
+  /** The last price at a moment of the past. */
+  async #priceAt(symbol, t) {
+    const ticks = await this.#recorder.ticks(symbol, t - 5 * MINUTE, t + 1);
+    return ticks.at(-1)?.[1] ?? null;
+  }
+
+  /**
+   * Results since a moment: { signals, wins, losses, ties, expected, profit }.
+   * expected: share of wins the bot had promised; profit: in stakes, had every signal been traded with the same stake.
+   */
+  stats(kind, since = this.#now() - 30 * DAY) {
+    const rows = [...this.#sql.exec("SELECT payout, chance, result FROM signals WHERE kind = ? AND t >= ? AND result IN ('win', 'loss', 'tie')", kind, since)];
+    const count = result => rows.filter(row => row.result === result).length;
+    const decided = rows.filter(row => row.result !== 'tie');
+    return {
+      signals: rows.length, wins: count('win'), losses: count('loss'), ties: count('tie'),
+      expected: decided.length ? decided.reduce((sum, row) => sum + row.chance, 0) / decided.length : null,
+      profit: rows.reduce((sum, row) => sum + (row.result === 'win' ? row.payout / 100 : row.result === 'loss' ? -1 : 0), 0),
+    };
+  }
+}
+
+const read = row => ({ ...row, details: JSON.parse(row.details) });

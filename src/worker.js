@@ -1,11 +1,10 @@
-// Cloudflare: one object keeps the quotes alive around the clock, the page in public/ shows them.
+// Cloudflare: one object keeps the bot alive around the clock, the page in public/ shows its quotes.
 
 import { DurableObject } from 'cloudflare:workers';
+import { Bot } from './bot.js';
 import { openWorkerSocket } from './po/sockets.js';
-import { Archive } from './quotes/archive.js';
-import { QuoteFeed } from './quotes/feed.js';
 import { PERIODS } from './quotes/history.js';
-import { Recorder, nextCycle } from './quotes/recorder.js';
+import { nextCycle } from './quotes/recorder.js';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -25,7 +24,7 @@ export default {
 const quotes = env => env.QUOTES.getByName('main', { locationHint: 'eeur' });
 
 export class QuoteHub extends DurableObject {
-  #feed; #archive; #recorder;
+  #bot; #feed; #recorder;
   #pages = new Map(); // open page -> { symbol, periodS } it is watching, or null
   #startedAt = Date.now();
   #updatedAt = null;
@@ -33,18 +32,16 @@ export class QuoteHub extends DurableObject {
 
   constructor(ctx, env) {
     super(ctx, env);
-    const log = text => console.log(text);
-    this.#archive = new Archive(ctx.storage.sql);
-    this.#feed = new QuoteFeed({
+    this.#bot = new Bot({
+      sql: ctx.storage.sql,
       openSocket: openWorkerSocket,
-      log,
-      onAssets: assets => {
-        this.#recorder.savePayouts(assets);
-        this.#showMarket();
-      },
+      secrets: env,
+      onAssets: () => this.#showMarket(),
       onTicks: (symbol, ticks) => this.#show({ type: 'ticks', symbol, ticks, sentAt: Date.now() }, symbol),
+      log: text => console.log(text),
     });
-    this.#recorder = new Recorder({ feed: this.#feed, archive: this.#archive, log });
+    this.#feed = this.#bot.feed;
+    this.#recorder = this.#bot.recorder;
   }
 
   async ensureRunning() {
@@ -56,12 +53,12 @@ export class QuoteHub extends DurableObject {
     // The next wake-up is planned before anything else, so that no error can stop the cycle.
     await this.ctx.storage.setAlarm(nextCycle(Date.now()));
     try {
-      await this.#recorder.update();
+      await this.#bot.update();
       this.#updatedAt = Date.now();
       this.#problem = null;
       this.#showMarket();
       await Promise.all([...this.#pages.keys()].map(page => this.#showChart(page)));
-      await this.#recorder.record();
+      await this.#bot.work();
     } catch (error) {
       this.#problem = error.message;
       console.error(error);
@@ -138,6 +135,7 @@ export class QuoteHub extends DurableObject {
       updatedAt: this.#updatedAt,
       startedAt: this.#startedAt,
       lagMs,
+      problems: this.#bot.problems(),
       pairs: this.#feed.active().map(({ symbol, name, type, payout, otc, digits }) => ({ symbol, name, type, payout, otc, digits, last: this.#feed.last(symbol) })),
     };
   }

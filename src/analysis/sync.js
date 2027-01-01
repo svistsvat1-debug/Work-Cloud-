@@ -81,7 +81,7 @@ const median = values => values.sort()[values.length >> 1];
 
 /**
  * Follows one walk through new candles of a minute and returns its state afterwards.
- * @param {object | null} walk { last, price, near, move, until }; last is null while no return has been seen yet
+ * @param {object | null} walk { last, price, near, move, until, close }; last is null while no return has been seen yet
  * @param {object[]} candles closed minutes in order; the ones before walk.until only show what an ordinary move is
  * @param {(t: number) => number | null} realPrice what the pair costs in the real market, null when it does not exist there
  * @returns {{ walk: object, returns: object[] }}
@@ -89,7 +89,7 @@ const median = values => values.sort()[values.length >> 1];
 export function follow(walk, candles, realPrice = () => null) {
   const since = walk?.until ?? candles[0].t;
   const enough = candles.length >= 150;
-  const next = { last: null, price: null, near: 0, move: 0, ...walk };
+  const next = { last: null, price: null, near: 0, move: 0, close: null, ...walk };
   if (enough || !next.move) next.move = usualMove(candles.slice(-1440));
   const returns = findReturns(candles, { usual: enough ? null : next.move }).filter(({ t }) => t >= since);
   let upcoming = 0;
@@ -101,6 +101,7 @@ export function follow(walk, candles, realPrice = () => null) {
       next.near++;
     }
     next.until = t + MINUTE;
+    next.close = c;
   }
   return { walk: next, returns };
 }

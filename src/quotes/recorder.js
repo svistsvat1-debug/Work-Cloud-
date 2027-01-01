@@ -4,6 +4,7 @@
 import { BLOCK_MS } from './archive.js';
 import { CandleBook } from './book.js';
 import { SETTLE_MS } from './feed.js';
+import { PERIODS } from './history.js';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -14,6 +15,8 @@ export const GOOD_PAYOUT = 70;
 const MAX_CURRENT = 90; // pairs refreshed every minute, the best payouts first; the rest of the limit is for the page
 const MAX_BACKGROUND = 100; // requests a minute for the record, on a connection that lives only as long as they last
 const FIRST_CANDLES = 300; // after the very first start every pair gets that many on all periods before anything deeper
+const FIRST_PAIRS = 20; // and these, the best payouts, before all others: with them the bot can analyse two minutes after the start
+const ANALYSED = [PERIODS.m1, PERIODS.m5, PERIODS.m15, PERIODS.h1, PERIODS.h4];
 const BACKLOG_MS = DAY; // how far back the record is completed after a start, as far as the broker still has the ticks
 const KEEP_MS = 30 * DAY; // ticks: up to 3 GB even if all 182 pairs are open; the free plan stores 5 GB
 
@@ -46,11 +49,16 @@ export class Recorder {
     await this.#feed.watch(nextDayIn > 0 && nextDayIn < MINUTE ? current : [], 'recorder');
   }
 
-  /** The rest of the minute: stores what is finished, downloads what is missing. What fails is done in one of the next minutes. */
-  async record() {
+  /**
+   * The rest of the minute: stores what is finished, downloads what is missing. What fails is done in one of the next minutes.
+   * @param {(maxRequests: number) => Promise<number>} [first] downloads that are more urgent than the record; returns how many requests they took
+   */
+  async record(first = async () => 0) {
     const symbols = this.#feed.active().map(asset => asset.symbol);
     let left = MAX_BACKGROUND;
     try {
+      left -= await this.#book.load(symbols.slice(0, FIRST_PAIRS), left, FIRST_CANDLES, ANALYSED);
+      left -= await first(left).catch(error => { this.#log(`Відкладено: ${error.message}`); return left; });
       left -= await this.#book.load(symbols, left, FIRST_CANDLES);
       left -= await this.#saveBlocks(symbols, left);
       left -= await this.#book.load(symbols, left);
@@ -62,6 +70,9 @@ export class Recorder {
 
   /** The last candles of a pair: { closed, forming, until }. See CandleBook.last(). */
   candles(symbol, periodS, count) { return this.#book.last(symbol, periodS, count); }
+
+  /** How many of them can be had without asking the broker. */
+  atHand(symbol, periodS) { return this.#book.atHand(symbol, periodS); }
 
   /** What is stored of them, without asking the broker. See CandleBook.stored(). */
   storedCandles(symbol, periodS, since) { return this.#book.stored(symbol, periodS, since); }

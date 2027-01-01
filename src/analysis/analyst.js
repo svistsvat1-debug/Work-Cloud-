@@ -1,0 +1,128 @@
+// Looks over the whole market and says which option is the best one right now.
+//
+// Two kinds of candidates, and they are never mixed up:
+//  - `return`: an OTC pair is due to jump back to the real price (see sync.js). The only advantage proven on history;
+//  - `technical`: classic setups on several timeframes. On OTC quotes they win as often as a coin does.
+
+import { breakEvenWinRate } from '../po/market.js';
+import { ANALYSED, examine } from './technical.js';
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const SHORTEST_RETURN = 1800; // seconds: shorter options give a return too little time
+const WORTH = 0.01; // a shorter option is taken when it promises almost as much as the best one
+const CANDLES = 1000;
+
+/** What a stake of 1 brings on average. */
+export const expectedValue = (chance, payout) => chance * (1 + payout / 100) - 1;
+
+export class Analyst {
+  #feed; #recorder; #returns; #memory; #now;
+
+  constructor({ feed, recorder, returns, memory, now = Date.now }) {
+    this.#feed = feed;
+    this.#recorder = recorder;
+    this.#returns = returns;
+    this.#memory = memory;
+    this.#now = now;
+  }
+
+  /**
+   * The best option on the return of every pair, the most valuable first. Small payouts are welcome here:
+   * an almost certain return pays at 50% as well, and the value already takes the payout into account.
+   */
+  returns(at = this.#now()) {
+    const found = [];
+    for (const asset of this.#feed.active()) {
+      if (!asset.otc) continue;
+      const option = this.#bestReturn(asset, at);
+      if (option) found.push(option);
+    }
+    return found.sort((a, b) => b.value - a.value);
+  }
+
+  /**
+   * Looks at a return candidate once more with quotes of this second. Returns it renewed,
+   * or null when the pair has just returned or cannot be reached.
+   */
+  async confirm({ asset }) {
+    const { symbol } = asset;
+    const { last } = this.#returns.walk(symbol);
+    await this.#returns.refresh(symbol);
+    if (this.#returns.walk(symbol).last !== last || this.#now() - this.#feed.knownUntil(symbol) > MINUTE) return null;
+    return this.#bestReturn(this.#feed.assets.get(symbol), this.#now());
+  }
+
+  #bestReturn(asset, at) {
+    const options = asset.expiries.filter(expiry => expiry >= SHORTEST_RETURN).map(expiry => {
+      const view = this.#returns.outlook(asset, expiry * 1000, at);
+      return view && { kind: 'return', asset, expiry, side: view.direction, chance: view.chance, value: expectedValue(view.chance, asset.payout), view };
+    }).filter(Boolean);
+    if (!options.length) return null;
+    const most = Math.max(...options.map(({ value }) => value));
+    return options.find(({ value }) => value >= most - WORTH);
+  }
+
+  /**
+   * The next strong moments: for every pair, when its chance reaches `minChance` if it does not return before.
+   * @returns {{ asset: object, at: number, chance: number, side: number }[]} in order of time
+   */
+  plan({ minChance, minValue = 0, hours = 96 }) {
+    const now = Math.ceil(this.#now() / (30 * MINUTE)) * 30 * MINUTE;
+    const found = [];
+    for (const asset of this.#feed.active()) {
+      if (!asset.otc) continue;
+      for (let at = now; at < now + hours * HOUR; at += 30 * MINUTE) {
+        const option = this.#bestReturn(asset, at);
+        if (!option) break;
+        if (option.chance < minChance || option.value < minValue) continue;
+        found.push({ asset, at, chance: option.chance, side: option.side });
+        break;
+      }
+    }
+    return found.sort((a, b) => a.at - b.at);
+  }
+
+  /** Pairs that can be analysed at once: their quotes are current and their candles are stored. */
+  ready(minPayout = 0) {
+    return this.#feed.active().filter(asset => asset.payout >= minPayout && this.#now() - this.#feed.knownUntil(asset.symbol) < 2 * MINUTE
+      && ANALYSED.every(periodS => this.#recorder.atHand(asset.symbol, periodS)));
+  }
+
+  /** Technical candidates among the pairs that are ready, the most convincing first. */
+  async technical({ minPayout = 0, limit = Infinity } = {}) {
+    const found = [];
+    for (const asset of this.ready(minPayout)) {
+      const view = await this.#examine(asset).catch(() => null); // a pair whose candles cannot be had is simply left out
+      if (view?.main) found.push(this.#technical(asset, view));
+    }
+    return found.sort((a, b) => rank(b) - rank(a)).slice(0, limit);
+  }
+
+  #technical(asset, view) {
+    const { expiry } = view.main, { side } = view;
+    // On an OTC pair a return may come during any option, so its direction counts for every kind of signal.
+    const pull = asset.otc ? this.#returns.outlook(asset, expiry * 1000) : null;
+    const chance = view.chance + (pull ? side * pull.direction * (pull.chance - 0.5) : 0);
+    return { kind: 'technical', asset, expiry, side, chance, value: expectedValue(chance, asset.payout), view };
+  }
+
+  /** Everything about one pair: { asset, back, technical }, each part null when there is nothing to say. */
+  async pair(asset) {
+    await this.#returns.refresh(asset.symbol);
+    const view = await this.#examine(asset);
+    return { asset, back: asset.otc ? this.#bestReturn(asset, this.#now()) : null, technical: view?.main ? this.#technical(asset, view) : null, trends: view?.trends ?? [] };
+  }
+
+  #examine(asset) {
+    return examine(periodS => this.#recorder.candles(asset.symbol, periodS, Math.min(CANDLES, this.#recorder.atHand(asset.symbol, periodS) || CANDLES)), {
+      now: this.#now(), expiries: asset.expiries, market: asset.otc ? 'otc' : 'real', memory: this.#memory,
+    });
+  }
+}
+
+/** Money first; what agrees on the chart decides between almost equal ones. */
+const rank = ({ value, view }) => value + 0.004 * view.points;
+
+/** Share of wins a pair needs to break even, for the texts. */
+export const breakEven = asset => breakEvenWinRate(asset.payout);

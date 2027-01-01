@@ -51,6 +51,12 @@ export class CandleBook {
     return { closed: candles, forming, until };
   }
 
+  /** How many of the last candles can be had without asking the broker; 0 while the period has not been loaded at all. */
+  atHand(symbol, periodS) {
+    const window = this.#windows.get(key(symbol, periodS));
+    return window ? Math.min(depthOf(periodS), Math.floor((this.#now() - window.from) / (periodS * 1000))) : 0;
+  }
+
   /** What is stored of a period, without asking the broker: { from, until, candles }, or null when nothing in it is newer than `since`. */
   stored(symbol, periodS, since = -Infinity) {
     return this.#windows.get(key(symbol, periodS))?.until > since ? this.#archive.candles(symbol, periodS) : null;
@@ -60,10 +66,10 @@ export class CandleBook {
    * Downloads what the stored windows still lack, minutes first, at most `count` candles of each period.
    * Returns how many requests it took, never more than `maxRequests`; the rest waits for the next call.
    */
-  async load(symbols, maxRequests, count = Infinity) {
+  async load(symbols, maxRequests, count = Infinity, periods = STORED) {
     const jobs = [];
     let requests = 0;
-    collecting: for (const periodS of STORED) {
+    collecting: for (const periodS of periods) {
       const step = periodS * 1000;
       const start = this.#publishedUntil(step) - Math.min(count, depthOf(periodS)) * step;
       for (const symbol of symbols) {

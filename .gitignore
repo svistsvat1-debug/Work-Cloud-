@@ -7,3 +7,5 @@ data/
 .env.*
 .dev.vars
 *.har
+# The memory of the bot when it runs on this computer
+bot.sqlite*

@@ -1,0 +1,352 @@
+// The bot as its owner sees it: buttons, signals that come by themselves, results, settings.
+
+import { SETUPS } from '../analysis/setups.js';
+import { FRAMES } from '../analysis/technical.js';
+import { PRINCIPLES } from '../knowledge/principles.js';
+import { FAMILIES, SETUP_RULES } from '../knowledge/rules.js';
+import { describe } from '../ai/advisor.js';
+import { escape } from './api.js';
+import * as say from './texts.js';
+
+const MINUTE = 60_000;
+const DAY = 86_400_000;
+const WORTH = 0.02; // a return is offered from an average profit of 2% of the stake; less is not worth the risk
+const SHORTLIST = 6; // technical candidates that Gemini chooses from
+const SILENT_AFTER = 15 * MINUTE; // quotes may be missing that long before the owner is told
+const AT_ONCE = 5; // automatic signals in one minute
+
+const DEFAULTS = { zone: 'Europe/Kyiv', auto: true, minChance: 0.6, minPayout: 70, quiet: null, morning: true, ai: true };
+const CHOICES = { minChance: [0.55, 0.58, 0.6, 0.65, 0.7, 0.75], minPayout: [50, 60, 70, 80, 85, 90], quiet: [null, [23, 7], [22, 8], [0, 9]] };
+
+const MENU = [['📈 Сигнал', '📅 Розклад'], ['📊 Статистика', '💱 Пари'], ['📚 Правила', '⚙️ Налаштування']];
+const COMMANDS = {
+  '📈 Сигнал': 'signal', '📅 Розклад': 'plan', '📊 Статистика': 'stats', '💱 Пари': 'pairs', '📚 Правила': 'rules', '⚙️ Налаштування': 'settings',
+};
+const DESCRIPTIONS = [
+  ['signal', 'Найкращий сигнал зараз'], ['plan', 'Найближчі сильні моменти'], ['stats', 'Чесна статистика сигналів'],
+  ['pairs', 'Пари й виплати'], ['rules', 'База знань'], ['settings', 'Налаштування'],
+];
+
+export class SignalBot {
+  #telegram; #gemini; #advisor; #analyst; #returns; #journal; #memory; #feed; #now; #log; #ownerId;
+  #settings; #owner;
+  #busy = false; // one search for a signal at a time
+  #given = new Map(); // symbol -> when a technical signal on it was given: the next one will be about another pair
+  #brokenSince = null;
+  #alarmed = false;
+
+  /** @param {{ ownerId?: string }} options ownerId: Telegram id of the owner; without it the owner is whoever presses Start first */
+  constructor({ telegram, gemini, advisor, analyst, returns, journal, memory, feed, ownerId, now = Date.now, log = () => {} }) {
+    this.#telegram = telegram;
+    this.#gemini = gemini;
+    this.#advisor = advisor;
+    this.#analyst = analyst;
+    this.#returns = returns;
+    this.#journal = journal;
+    this.#memory = memory;
+    this.#feed = feed;
+    this.#ownerId = ownerId ? Number(ownerId) : null;
+    this.#now = now;
+    this.#log = log;
+    this.#settings = { ...DEFAULTS, ...memory.recall('settings') };
+    this.#owner = memory.recall('owner');
+  }
+
+  get settings() { return this.#settings; }
+
+  /** Called every minute: makes sure that messages are being received. */
+  listen() { this.#telegram.listen(update => this.#hear(update)); }
+
+  /** Called every minute after the quotes: results of closed signals, returns, new strong signals, the morning plan. */
+  async minute() {
+    await this.#quotesAreBack();
+    const settled = await this.#journal.settle();
+    if (!this.#owner) return;
+    for (const signal of settled) await this.#tellResult(signal);
+    await this.#tellReturns();
+    if (this.#settings.auto) await this.#tellStrong();
+    await this.#goodMorning();
+  }
+
+  /** Called instead of minute() when the quotes could not be had. */
+  async trouble(reason) {
+    this.#brokenSince ??= this.#now();
+    if (!this.#owner || this.#alarmed || this.#now() - this.#brokenSince < SILENT_AFTER) return;
+    this.#alarmed = true;
+    await this.#tell(`⚠️ Уже ${Math.round((this.#now() - this.#brokenSince) / MINUTE)} хвилин немає котировок: ${escape(reason)}. Пробую далі щохвилини, сигналів поки не буде.`);
+  }
+
+  async #quotesAreBack() {
+    this.#brokenSince = null;
+    if (!this.#alarmed) return;
+    this.#alarmed = false;
+    await this.#tell('✅ Котировки знову є, працюю далі.');
+  }
+
+  // What comes by itself
+
+  async #tellStrong() {
+    const { minChance } = this.#settings;
+    const open = new Set(this.#journal.open().map(({ symbol }) => symbol));
+    const due = this.#analyst.returns().filter(({ chance, value, asset }) => chance >= minChance && value >= WORTH && !open.has(asset.symbol));
+    for (const candidate of due.slice(0, AT_ONCE)) {
+      const sure = await this.#analyst.confirm(candidate).catch(() => null);
+      if (!sure || sure.chance < minChance || sure.value < WORTH) continue;
+      const signal = this.#writeDown(sure);
+      const message = await this.#tell(say.signalText(signal, sure.asset, this.#settings), { silent: this.#isQuiet() });
+      this.#journal.note(signal.id, { message });
+      await this.#addOpinion(signal, sure, message);
+    }
+  }
+
+  /** The signal is already there; the opinion of Gemini is added to it when it comes. */
+  async #addOpinion(signal, candidate, message) {
+    const opinion = await this.#opinion([candidate]);
+    if (!opinion) return;
+    this.#journal.note(signal.id, { opinion });
+    await this.#telegram.edit(this.#owner.chat, message, say.signalText(signal, candidate.asset, { ...this.#settings, opinion }));
+  }
+
+  async #tellResult(signal) {
+    const asset = this.#asset(signal);
+    await this.#tell(say.resultText(signal, asset, this.#journal.stats(signal.kind)), { replyTo: signal.details.message, silent: this.#isQuiet() });
+  }
+
+  /** A return during an open option is the moment it was all about, so the owner learns about it at once. */
+  async #tellReturns() {
+    for (const signal of this.#journal.open()) {
+      if (!signal.symbol.endsWith('_otc') || signal.details.returned) continue;
+      if (this.#now() - this.#feed.knownUntil(signal.symbol) > 2 * MINUTE) await this.#returns.refresh(signal.symbol).catch(() => {});
+      const walk = this.#returns.walk(signal.symbol);
+      if (!(walk.last > signal.t)) continue;
+      this.#journal.note(signal.id, { returned: walk.last });
+      await this.#tell(say.returnedText(signal, this.#asset(signal), walk), { replyTo: signal.details.message, silent: this.#isQuiet() });
+    }
+  }
+
+  async #goodMorning() {
+    const { zone, morning } = this.#settings, now = this.#now();
+    if (!morning || Number(say.clock(now, zone).slice(0, 2)) !== 8) return;
+    const today = say.date(now, zone);
+    if (this.#memory.recall('morning') === today) return;
+    this.#memory.remember('morning', today);
+    await this.#tell(`☀️ Доброго ранку!\n\n${this.#plan()}`);
+  }
+
+  // What the owner asks for
+
+  async #hear({ message, callback_query: press }) {
+    const from = message?.from ?? press?.from, chat = message?.chat ?? press?.message?.chat;
+    if (!from || chat?.type !== 'private' || !this.#mayUse(from, chat, message?.text)) return;
+    try {
+      if (press) await this.#press(chat.id, press);
+      else if (message.text) await this.#read(chat.id, message.text.trim());
+    } catch (error) {
+      this.#log(error.message);
+      await this.#telegram.send(chat.id, `😕 Не вийшло: ${escape(error.message)}. Спробуй ще раз за хвилину.`);
+    }
+  }
+
+  /** The bot serves one person. */
+  #mayUse(from, chat, text) {
+    if (this.#ownerId && from.id !== this.#ownerId) return false;
+    if (this.#owner?.id === from.id) return true;
+    if ((this.#owner && !this.#ownerId) || !text?.startsWith('/start')) return false;
+    this.#owner = { id: from.id, chat: chat.id, since: this.#now() };
+    this.#memory.remember('owner', this.#owner);
+    this.#telegram.call('setMyCommands', { commands: DESCRIPTIONS.map(([command, description]) => ({ command, description })) }).catch(() => {});
+    return true;
+  }
+
+  async #read(chat, text) {
+    const command = COMMANDS[text] ?? text.match(/^\/(\w+)/)?.[1];
+    const send = ({ text: body, buttons }) => this.#telegram.send(chat, body, { buttons });
+    switch (command) {
+      case 'start': case 'help':
+        await this.#telegram.send(chat, say.HELLO, { keyboard: MENU });
+        return send(say.zonesMenu(this.#now()));
+      case 'signal': return this.#signal(chat);
+      case 'plan': return this.#telegram.send(chat, this.#plan());
+      case 'stats': return this.#telegram.send(chat, this.#stats());
+      case 'pairs': return this.#telegram.send(chat, say.pairsText(this.#feed.active(), this.#now(), this.#settings.zone));
+      case 'rules': return send(say.rulesMenu());
+      case 'settings': return send(this.#settingsMenu());
+      default: {
+        const asset = this.#findAsset(text);
+        return asset ? this.#pair(chat, asset) : this.#question(chat, text);
+      }
+    }
+  }
+
+  async #press(chat, { id, data, message }) {
+    await this.#telegram.call('answerCallbackQuery', { callback_query_id: id }).catch(() => {}); // a late answer is no harm
+    const show = ({ text, buttons }) => this.#telegram.edit(chat, message.message_id, text, buttons);
+    const [action, value] = [data.split(':')[0], data.slice(data.indexOf(':') + 1)];
+    switch (action) {
+      case 'signal': return this.#signal(chat);
+      case 'plan': return this.#telegram.send(chat, this.#plan());
+      case 'rules': return show(say.rulesMenu());
+      case 'principle': return PRINCIPLES[value] && show({ text: say.principleText(value), buttons: [[['‹ До бази знань', 'rules']]] });
+      case 'family': return FAMILIES[value] && show(say.familyMenu(value, SETUPS));
+      case 'rule': return SETUP_RULES[value] && show({ text: this.#rule(value), buttons: [[['‹ Назад', `family:${SETUPS.find(setup => setup.id === value).family}`]]] });
+      case 'zones': return show(say.zonesMenu(this.#now()));
+      case 'zone':
+        if (!say.ZONES[value]) return;
+        this.#change({ zone: value });
+        return show(this.#settingsMenu());
+      case 'set':
+        this.#change(this.#next(value));
+        return show(this.#settingsMenu());
+    }
+  }
+
+  // The signal
+
+  async #signal(chat) {
+    if (this.#busy) return this.#telegram.send(chat, '⏳ Уже рахую, зачекай кілька секунд.');
+    this.#busy = true;
+    try {
+      const pairs = this.#analyst.ready(this.#settings.minPayout).length;
+      const message = await this.#telegram.send(chat, `🔎 Перевіряю ${pairs} ${say.plural(pairs, 'пару', 'пари', 'пар')} на п’яти таймфреймах…`);
+      const found = await this.#findReturn() ?? await this.#findSetup(text => this.#telegram.edit(chat, message, text));
+      if (!found) {
+        const reason = pairs ? 'Зараз жодна пара з потрібною виплатою не показує сетапу.' : 'Я щойно запустився й ще завантажую історію свічок.';
+        return await this.#telegram.edit(chat, message, `${reason} Спробуй за кілька хвилин.`, [[['🔁 Ще раз', 'signal'], ['📅 Розклад', 'plan']]]);
+      }
+      const { candidate, opinion } = found;
+      const signal = this.#writeDown(candidate, { message, ...(opinion ? { opinion } : {}) });
+      const show = thought => this.#telegram.edit(chat, message, say.signalText(signal, candidate.asset, { ...this.#settings, opinion: thought }), [[['🔁 Інший сигнал', 'signal'], ['📅 Розклад', 'plan']]]);
+      await show(opinion);
+      if (candidate.kind === 'return') {
+        const thought = await this.#opinion([candidate]);
+        if (thought) { this.#journal.note(signal.id, { opinion: thought }); await show(thought); }
+      }
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  async #findReturn() {
+    const open = new Set(this.#journal.open().map(({ symbol }) => symbol));
+    for (const candidate of this.#analyst.returns().slice(0, AT_ONCE)) {
+      if (candidate.value < WORTH) return null;
+      if (open.has(candidate.asset.symbol)) continue;
+      const sure = await this.#analyst.confirm(candidate).catch(() => null);
+      if (sure?.value >= WORTH) return { candidate: sure };
+    }
+    return null;
+  }
+
+  async #findSetup(progress) {
+    const now = this.#now();
+    for (const [symbol, t] of this.#given) if (now - t > 30 * MINUTE) this.#given.delete(symbol);
+    const all = await this.#analyst.technical({ minPayout: this.#settings.minPayout });
+    const fresh = all.filter(({ asset }) => !this.#given.has(asset.symbol));
+    const shortlist = (fresh.length ? fresh : all).slice(0, SHORTLIST);
+    if (!shortlist.length) return null;
+    if (this.#gemini.on && this.#settings.ai) await progress(`🤖 Сетапи є на ${all.length} парах. Питаю Gemini, котрий із найкращих кращий…`);
+    const opinion = await this.#opinion(shortlist);
+    const candidate = shortlist[opinion?.choice ?? 0];
+    this.#given.set(candidate.asset.symbol, now);
+    await this.#feed.refresh(candidate.asset.symbol).catch(() => {}); // the entry price must be of this second
+    return { candidate, opinion };
+  }
+
+  async #opinion(candidates) {
+    if (!this.#settings.ai) return null;
+    const opinion = await this.#advisor.choose(candidates);
+    return opinion && { ...opinion, model: this.#gemini.usage.model };
+  }
+
+  #writeDown(candidate, extra = {}) {
+    const { kind, asset, view } = candidate;
+    const details = kind === 'return'
+      ? { last: view.last, until: view.until, back: view.back, target: view.target, real: view.real, price: view.price }
+      : { trends: view.trends, agree: view.agree, against: view.against };
+    return this.#journal.add({ ...candidate, price: this.#feed.last(asset.symbol)[1], details: { ...details, ...extra } });
+  }
+
+  // Everything else
+
+  async #pair(chat, asset) {
+    const message = await this.#telegram.send(chat, `🔎 Розбираю ${escape(asset.name)}…`);
+    const found = await this.#analyst.pair(asset);
+    const show = opinion => this.#telegram.edit(chat, message, say.pairText(found, this.#feed.last(asset.symbol), { zone: this.#settings.zone, opinion }));
+    await show(null);
+    const candidate = found.back?.value >= WORTH ? found.back : found.technical;
+    const opinion = candidate && await this.#opinion([candidate]);
+    if (opinion) await show(opinion);
+  }
+
+  async #question(chat, text) {
+    if (!this.#gemini.on || !this.#settings.ai) return this.#telegram.send(chat, 'Не знаю такої пари. Напиши, наприклад, <code>EURUSD</code> або скористайся кнопками. Щоб я відповідав на питання, потрібен ключ Gemini.');
+    const message = await this.#telegram.send(chat, '🤖 Думаю…');
+    const { zone } = this.#settings, now = this.#now();
+    const context = {
+      час: `${say.date(now, zone)}, ${say.clock(now, zone)}`,
+      'найкращі повернення зараз': this.#analyst.returns().slice(0, 5).map(describe),
+      'найближчі сильні моменти': this.#nextStrong().slice(0, 8).map(({ asset, at, chance, side }) => ({ пара: asset.name, коли: `${say.date(at, zone)}, ${say.clock(at, zone)}`, ймовірність: say.percent(chance), напрямок: side > 0 ? 'вгору' : 'вниз' })),
+      'відкриті сигнали': this.#journal.open().map(signal => ({ пара: this.#asset(signal).name, напрямок: signal.side > 0 ? 'вгору' : 'вниз', 'ціна входу': signal.price, закриття: say.clock(signal.closes, zone) })),
+      'статистика сильних': this.#journal.stats('return'), 'статистика технічних': this.#journal.stats('technical'),
+    };
+    const answer = await this.#advisor.answer(text, context).catch(error => `Gemini зараз не відповідає: ${error.message}`);
+    await this.#telegram.edit(chat, message, `🤖 ${escape(answer)}`);
+  }
+
+  #nextStrong() {
+    return this.#analyst.plan({ minChance: this.#settings.minChance, minValue: WORTH });
+  }
+
+  #plan() {
+    return say.planText(this.#nextStrong(), { ...this.#settings, now: this.#now(), progress: this.#returns.progress() });
+  }
+
+  #stats() {
+    return say.statsText({
+      strong: this.#journal.stats('return'), technical: this.#journal.stats('technical'), open: this.#journal.open().length,
+      lessons: { signals: this.#memory.size(), until: this.#memory.learnedUntil }, health: this.#returns.health(), zone: this.#settings.zone,
+    });
+  }
+
+  #rule(id) {
+    return say.ruleText(id, FRAMES.map(({ name, periodS }) => ({ name, otc: this.#memory.total(id, 'otc', periodS), real: this.#memory.total(id, 'real', periodS) })));
+  }
+
+  #settingsMenu() { return say.settingsMenu(this.#settings, { now: this.#now(), ai: this.#gemini }); }
+
+  #change(changes) {
+    this.#settings = { ...this.#settings, ...changes };
+    this.#memory.remember('settings', this.#settings);
+  }
+
+  /** The setting after one press on its button: on and off, or the next of the possible values. */
+  #next(name) {
+    const now = this.#settings[name];
+    if (typeof now === 'boolean') return { [name]: !now };
+    const choices = CHOICES[name];
+    if (!choices) return {};
+    return { [name]: choices[(choices.findIndex(choice => String(choice) === String(now)) + 1) % choices.length] };
+  }
+
+  /** «eur/usd otc», «EURUSD», «apple» -> the pair; the OTC one when the real market is closed. */
+  #findAsset(text) {
+    const plain = x => x.toUpperCase().replace(/[^A-ZА-ЯІЇЄҐ0-9]/g, '');
+    const wanted = plain(text);
+    if (wanted.length < 3) return null;
+    const all = [...this.#feed.assets.values()].sort((a, b) => b.active - a.active || a.otc - b.otc);
+    return all.find(({ symbol, name }) => [symbol, name].some(x => plain(x) === wanted))
+      ?? all.find(({ symbol, name }) => [symbol, name].some(x => plain(x).replace(/OTC$/, '') === wanted)) ?? null;
+  }
+
+  /** The pair of an old signal with the payout of that time; a pair can disappear from the list. */
+  #asset({ symbol, payout }) { return { digits: 5, name: symbol, symbol, ...this.#feed.assets.get(symbol), payout }; }
+
+  #isQuiet() {
+    const { quiet, zone } = this.#settings;
+    if (!quiet) return false;
+    const hour = Number(say.clock(this.#now(), zone).slice(0, 2)), [from, to] = quiet;
+    return from > to ? hour >= from || hour < to : hour >= from && hour < to;
+  }
+
+  #tell(text, options) { return this.#telegram.send(this.#owner.chat, text, options); }
+}

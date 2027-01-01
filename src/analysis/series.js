@@ -169,3 +169,39 @@ export function parabolic({ n, h, l }, step = 0.02, most = 0.2) {
   }
   return side;
 }
+
+/** Simple moving average. */
+export const sma = (x, period) => meanAndDeviation(x, period).mean;
+
+/** Vortex: which side moves more, up or down. */
+export function vortex(s, period = 14) {
+  const { n, h, l } = s;
+  const up = new Float64Array(n), down = new Float64Array(n);
+  for (let i = 1; i < n; i++) {
+    up[i] = Math.abs(h[i] - l[i - 1]);
+    down[i] = Math.abs(l[i] - h[i - 1]);
+  }
+  const range = sma(trueRange(s), period), plus = sma(up, period), minus = sma(down, period);
+  return { up: plus.map((v, i) => v / range[i]), down: minus.map((v, i) => v / range[i]) };
+}
+
+/** DeMarker: share of the new highs among the new highs and lows, 0-100. */
+export function demarker({ n, h, l }, period = 14) {
+  const up = new Float64Array(n), down = new Float64Array(n);
+  for (let i = 1; i < n; i++) {
+    up[i] = Math.max(0, h[i] - h[i - 1]);
+    down[i] = Math.max(0, l[i - 1] - l[i]);
+  }
+  const rise = sma(up, period), fall = sma(down, period);
+  return rise.map((v, i) => (v + fall[i] ? 100 * v / (v + fall[i]) : 50));
+}
+
+/** Smoothed candles of Heikin Ashi: only open and close. */
+export function heikinAshi({ n, o, h, l, c }) {
+  const open = new Float64Array(n), close = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    close[i] = (o[i] + h[i] + l[i] + c[i]) / 4;
+    open[i] = i ? (open[i - 1] + close[i - 1]) / 2 : (o[i] + c[i]) / 2;
+  }
+  return { open, close };
+}

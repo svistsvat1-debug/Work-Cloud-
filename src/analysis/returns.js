@@ -11,16 +11,18 @@ const LOOK_BACK = 200; // earlier minutes that show what an ordinary move of the
 const PAGE = 150; // candles in one answer of the broker
 const SHORTEST_EXPIRY = 4 * 3600; // a return is rare: only pairs with options of four hours are worth following
 const HEALTH_DAYS = 9;
+const REAL_PAGES = 3; // requests for the hours of one real pair over two weeks
 
 export class ReturnWatch {
   #sql; #feed; #recorder; #now; #log;
-  #walks = new Map(); // symbol -> { last, price, near, move, until }, see sync.js
+  #walks = new Map(); // symbol -> { last, price, near, move, until, close }, see sync.js
   #real = new Map(); // symbol of a real pair -> { at, candles }: its hours of the last two weeks
+  #factor = 1; // see health()
 
   /**
    * @param {object} options
-   * @param {Record<string, [number, number, number, number, number]>} [options.seed] walks known in advance:
-   *   symbol -> [last, price, near, move, until]. It saves the first start two hours of downloads.
+   * @param {Record<string, number[]>} [options.seed] walks known in advance:
+   *   symbol -> [last, price, near, move, until, close]. It saves the first start two hours of downloads.
    */
   constructor({ sql, feed, recorder, seed = {}, now = Date.now, log = () => {} }) {
     this.#sql = sql;
@@ -28,20 +30,20 @@ export class ReturnWatch {
     this.#recorder = recorder;
     this.#now = now;
     this.#log = log;
-    sql.exec('CREATE TABLE IF NOT EXISTS walks (symbol TEXT PRIMARY KEY, last INTEGER, price REAL, near INTEGER, move REAL, until INTEGER) WITHOUT ROWID');
+    sql.exec('CREATE TABLE IF NOT EXISTS walks (symbol TEXT PRIMARY KEY, last INTEGER, price REAL, near INTEGER, move REAL, until INTEGER, close REAL) WITHOUT ROWID');
     sql.exec('CREATE TABLE IF NOT EXISTS returns (symbol TEXT, t INTEGER, before REAL, after REAL, size REAL, PRIMARY KEY (symbol, t)) WITHOUT ROWID');
     sql.exec('CREATE TABLE IF NOT EXISTS return_days (day INTEGER PRIMARY KEY, expected REAL, seen INTEGER)');
-    for (const [symbol, [last, price, near, move, until]] of Object.entries(seed)) this.#walks.set(symbol, { last, price, near, move, until });
+    for (const [symbol, [last, price, near, move, until, close]] of Object.entries(seed)) this.#walks.set(symbol, { last, price, near, move, until, close });
     for (const { symbol, ...walk } of sql.exec('SELECT * FROM walks')) {
       if (!(this.#walks.get(symbol)?.until > walk.until)) this.#walks.set(symbol, walk);
     }
+    this.#factor = this.health().factor;
   }
 
   /** Every minute, right after the quotes have been refreshed: carries the walks on as far as the quotes at hand allow. */
-  update() {
+  update(symbols = this.#pairs().map(({ symbol }) => symbol)) {
     let expected = 0, seen = 0;
-    for (const asset of this.#pairs()) {
-      const { symbol } = asset;
+    for (const symbol of symbols) {
       const before = this.#walks.get(symbol);
       if (!before) continue;
       const memory = this.#feed.candles(symbol, PERIODS.m1).closed;
@@ -57,7 +59,9 @@ export class ReturnWatch {
       expected += returnChance(before, before.until, until - before.until);
       seen += returns;
     }
-    if (expected || seen) this.#count(expected, seen);
+    if (!expected && !seen) return;
+    this.#count(expected, seen);
+    this.#factor = this.health().factor;
   }
 
   /**
@@ -66,8 +70,7 @@ export class ReturnWatch {
    */
   async catchUp(maxRequests) {
     const now = Math.floor(this.#now() / MINUTE) * MINUTE;
-    let left = maxRequests;
-    await this.#refreshReal();
+    let left = maxRequests - await this.#refreshReal(maxRequests);
     for (const { symbol } of this.#pairs()) {
       const walk = this.#walks.get(symbol);
       const from = walk?.until ?? now - LONGEST - DAY;
@@ -78,23 +81,30 @@ export class ReturnWatch {
       const client = await this.#feed.client({ bulk: true });
       const to = Math.min(now - 10 * MINUTE, from + pages * PAGE * MINUTE);
       const candles = await downloadCandles(client, symbol, PERIODS.m1, from, to);
-      if (!candles.length) this.#save(symbol, { last: null, price: null, near: 0, move: 0, ...walk, until: to }); // closed all the time
+      if (!candles.length) this.#save(symbol, { last: null, price: null, near: 0, move: 0, close: null, ...walk, until: to }); // closed all the time
       else if (walk && candles.length < 20) this.#save(symbol, { ...walk, until: to });
       else this.#carryOn(symbol, candles);
     }
     return maxRequests - left;
   }
 
-  /** What an option on this pair promises, or null while the walk of the pair is not known. See outlook(). */
+  /**
+   * What an option on this pair promises, or null while the walk of the pair is not known. See outlook() in sync.js.
+   * The quotes behind it may be up to two hours old (see `until`): before a signal the pair must be refreshed.
+   */
   outlook(asset, duration, at = this.#now()) {
     const walk = this.#walks.get(asset.symbol);
-    const price = this.#feed.last(asset.symbol)?.[1];
-    if (!price || !walk?.last || this.#now() - walk.until > 10 * MINUTE) return null;
+    if (!walk?.last || this.#now() - walk.until > 2 * HOUR) return null;
     const real = this.#realPrice(asset.symbol);
     if (real === undefined) return null; // the pair has a real price, but we do not know it yet
-    const view = outlook(walk, { now: at, price, real, duration });
-    const health = this.health().factor;
-    return { ...view, back: view.back * health, chance: 0.5 + (view.chance - 0.5) * health, last: walk.last };
+    const view = outlook(walk, { now: at, price: walk.close, real, duration });
+    return { ...view, back: view.back * this.#factor, chance: 0.5 + (view.chance - 0.5) * this.#factor, last: walk.last, until: walk.until, price: walk.close, real };
+  }
+
+  /** Brings one pair up to this second, so that a return of a moment ago cannot be overlooked. */
+  async refresh(symbol) {
+    await this.#feed.refresh(symbol);
+    this.update([symbol]);
   }
 
   /** The state of a pair's walk, and its returns on record, the newest first. */
@@ -139,7 +149,7 @@ export class ReturnWatch {
     walk.saved = before?.saved ?? 0;
     if (!now && walk.until - walk.saved < 30 * MINUTE) return;
     walk.saved = walk.until;
-    this.#sql.exec('INSERT OR REPLACE INTO walks VALUES (?, ?, ?, ?, ?, ?)', symbol, walk.last, walk.price, walk.near, walk.move, walk.until);
+    this.#sql.exec('INSERT OR REPLACE INTO walks VALUES (?, ?, ?, ?, ?, ?, ?)', symbol, walk.last, walk.price, walk.near, walk.move, walk.until, walk.close);
   }
 
   #count(expected, seen) {
@@ -158,12 +168,15 @@ export class ReturnWatch {
     return candles[i]?.c;
   }
 
-  /** The real prices move slowly compared with the walks, so their hours are enough, renewed once an hour. */
-  async #refreshReal() {
+  /**
+   * The real prices move slowly compared with the walks, so their hours are enough, renewed once an hour.
+   * Returns how many requests it took.
+   */
+  async #refreshReal(maxRequests) {
     const now = this.#now();
     const stale = this.#pairs().map(({ symbol }) => symbol.replace(/_otc$/, ''))
-      .filter(real => this.#feed.assets.has(real) && !(now - this.#real.get(real)?.at < HOUR)).slice(0, 20);
-    if (!stale.length) return;
+      .filter(real => this.#feed.assets.has(real) && !(now - this.#real.get(real)?.at < HOUR)).slice(0, Math.floor(maxRequests / REAL_PAGES));
+    if (!stale.length) return 0;
     const client = await this.#feed.client({ bulk: true });
     await Promise.allSettled(stale.map(async real => {
       const old = this.#real.get(real)?.candles ?? [];
@@ -172,5 +185,6 @@ export class ReturnWatch {
       const candles = [...old.filter(({ t }) => t < from && t > now - LONGEST - 3 * DAY), ...fresh];
       this.#real.set(real, { at: now, candles: candles.length ? candles : old });
     }));
+    return stale.length * REAL_PAGES;
   }
 }

@@ -2,7 +2,9 @@
 // -1 it should go down, 0 nothing to say. The rules in words, their sources and how they really performed
 // on the quotes of Pocket Option are in the knowledge base (src/knowledge).
 
-import { adx, atr, cci, ema, extreme, macd, meanAndDeviation, parabolic, rsi, stochastic, supertrend } from './series.js';
+import {
+  adx, atr, cci, demarker, ema, extreme, heikinAshi, macd, meanAndDeviation, parabolic, rsi, sma, stochastic, supertrend, vortex,
+} from './series.js';
 import { findGaps, findOrderBlocks, firstReturns, readStructure } from './structure.js';
 
 const SWING = 3; // candles on each side of a swing point
@@ -424,6 +426,108 @@ export const SETUPS = [
         if (side * (x.c[i] - top) > 0) { pole = null; return age >= 3 ? side : 0; }
         return 0;
       });
+    },
+  },
+  // Popular strategies from YouTube, exactly as their authors describe them
+  {
+    id: 'ytTwoCandles', family: 'youtube', find: x => each(x, 20, i => {
+      // A big candle and then one of the opposite colour: trade with the second one. Not after five of one colour.
+      const side = colour(x, i), trigger = i - 1;
+      const size = Math.abs(body(x, trigger)), wicks = x.h[trigger] - x.l[trigger] - size;
+      const biggest = [2, 3, 4, 5].every(k => Math.abs(body(x, i - k)) < size);
+      const run = [1, 2, 3, 4, 5].every(k => colour(x, i - k) === -side);
+      return side && colour(x, trigger) === -side && biggest && !run && wicks < size && size > 0.8 * x.atr[i] && Math.abs(body(x, i)) > 0.2 * x.atr[i] ? side : 0;
+    }),
+  },
+  {
+    id: 'ytEnvelopes', family: 'youtube', find: x => {
+      const middle = sma(x.c, 10), { k, d } = stochastic(x, 5, 3, 3);
+      return each(x, 20, i => {
+        const width = 0.0005 * middle[i];
+        if (x.l[i] < middle[i] - width && k[i] < 20 && k[i] > d[i]) return 1;
+        return x.h[i] > middle[i] + width && k[i] > 80 && k[i] < d[i] ? -1 : 0;
+      });
+    },
+  },
+  {
+    id: 'ytBandsRsi', family: 'youtube', find: x => {
+      // "Reverse logic": outside the band with an extreme RSI the move is expected to go on.
+      const { mean, deviation } = meanAndDeviation(x.c, 14), quick = rsi(x, 7);
+      return each(x, 20, i => (x.c[i] > mean[i] + 2 * deviation[i] && quick[i] > 70 ? 1 : x.c[i] < mean[i] - 2 * deviation[i] && quick[i] < 30 ? -1 : 0));
+    },
+  },
+  {
+    id: 'ytCrossFractal', family: 'youtube', find: x => {
+      const fast = x.ema(5), slow = x.ema(13), calm = rsi(x, 20);
+      let fractal = 0, at = -Infinity;
+      return each(x, 30, i => {
+        const k = i - 2;
+        if (x.l[k] < Math.min(x.l[k - 1], x.l[k - 2], x.l[k + 1], x.l[k + 2])) [fractal, at] = [1, i];
+        if (x.h[k] > Math.max(x.h[k - 1], x.h[k - 2], x.h[k + 1], x.h[k + 2])) [fractal, at] = [-1, i];
+        const side = sign(fast[i] - slow[i]);
+        return side !== sign(fast[i - 1] - slow[i - 1]) && fractal === side && i - at <= 5 && side * (calm[i] - 50) > 0 ? side : 0;
+      });
+    },
+  },
+  {
+    id: 'ytThreeAverages', family: 'youtube', find: x => {
+      const a = sma(x.c, 7), b = sma(x.c, 9), c = sma(x.c, 14);
+      const order = i => (a[i] > b[i] && b[i] > c[i] ? 1 : a[i] < b[i] && b[i] < c[i] ? -1 : 0);
+      return each(x, 20, i => (order(i) && order(i) !== order(i - 1) ? order(i) : 0));
+    },
+  },
+  {
+    id: 'ytAlligator', family: 'youtube', find: x => {
+      const middle = x.h.map((v, i) => (v + x.l[i]) / 2);
+      const jaws = sma(middle, 15), teeth = sma(middle, 10), lips = sma(middle, 5), power = demarker(x, 10);
+      const order = i => {
+        const [j, t, l] = [jaws[i - 7], teeth[i - 6], lips[i - 4]];
+        return l > t && t > j ? 1 : l < t && t < j ? -1 : 0;
+      };
+      return each(x, 40, i => {
+        const side = order(i);
+        return side && side !== order(i - 1) && side * (x.c[i] - x.c[i - 12]) > 0 && side * (power[i] - 50) > 0 ? side : 0;
+      });
+    },
+  },
+  {
+    id: 'ytDirections', family: 'youtube', find: x => {
+      const { up, down } = x.adx;
+      return each(x, 30, i => (sign(up[i] - down[i]) !== sign(up[i - 1] - down[i - 1]) ? sign(up[i] - down[i]) : 0));
+    },
+  },
+  {
+    id: 'ytMacdRsi', family: 'youtube', find: x => {
+      const { line, signal } = macd(x);
+      return each(x, 40, i => {
+        const side = sign(line[i] - signal[i]);
+        return side !== sign(line[i - 1] - signal[i - 1]) && side * (x.rsi[i] - 50) > 0 && side * (x.rsi[i] - 50) < 20 ? side : 0;
+      });
+    },
+  },
+  {
+    id: 'ytBandsCci', family: 'youtube', find: x => {
+      const { mean, deviation } = meanAndDeviation(x.c, 13), value = cci(x, 23), { close } = heikinAshi(x);
+      return each(x, 30, i => {
+        if (x.l[i] <= mean[i] - 3 * deviation[i] && value[i] < -100 && close[i] > x.l[i]) return 1;
+        return x.h[i] >= mean[i] + 3 * deviation[i] && value[i] > 100 && close[i] < x.h[i] ? -1 : 0;
+      });
+    },
+  },
+  {
+    id: 'ytVortex', family: 'youtube', find: x => {
+      const average = x.ema(20), { up, down } = vortex(x);
+      return each(x, 30, i => {
+        const side = sign(up[i] - down[i]);
+        return side !== sign(up[i - 1] - down[i - 1]) && side * (x.c[i] - average[i]) > 0 ? side : 0;
+      });
+    },
+  },
+  {
+    id: 'ytKeltner', family: 'youtube', find: x => {
+      const middle = x.ema(30), range = atr(x, 15);
+      const outside = i => (x.c[i] > middle[i] + 2 * range[i] ? 1 : x.c[i] < middle[i] - 2 * range[i] ? -1 : 0);
+      return each(x, 32, i => (outside(i - 1) && !outside(i) ? -outside(i - 1) : 0));
     },
   },
 ];
