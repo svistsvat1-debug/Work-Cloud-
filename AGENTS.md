@@ -13,7 +13,7 @@
 
 ## Після кожної роботи
 
-1. `npm test`, а якщо змінював котировки – ще й `npm run check`.
+1. `npm test`, а якщо змінював котировки – ще й `npm run check`. Живу розмову можна перевірити без Telegram: `test/fake-telegram.js`.
 2. Онови `docs/STATUS.md`. Нове рішення додай рядком у `docs/DECISIONS.md`.
 3. Збережи: коміт і `git push origin trading-signal-bot`. Якщо Cloudflare підключено, цей push одразу оновлює бота.
 
@@ -22,12 +22,22 @@
 ```
 Pocket Option, гостьове демо
   │ WebSocket
-src/po/        protocol → client → link     кадри; вхід і запити в межах ліміту; самовідновлення
-  │            market                       переклад даних, усі часи стають UTC у мілісекундах
-src/quotes/    feed                         повні тіки: живий потік + дозаповнення з історії
-  │            candles, history             свічки з тіків; свічки за минулі роки
-  │            recorder, archive            щохвилинний цикл; запис тіків і виплат у SQLite
-src/worker.js  QuoteHub                     Durable Object: будильник щохвилини, сторінка, CSV
+src/po/         protocol → client → link    кадри; вхід і запити в межах ліміту; самовідновлення
+  │             market                      переклад даних, усі часи стають UTC у мілісекундах
+src/quotes/     feed                        повні тіки: живий потік + дозаповнення з історії
+  │             candles, history            свічки з тіків; свічки за минулі роки
+  │             recorder, archive, book     щохвилинний цикл; запис у SQLite; останні свічки всіх таймфреймів
+src/analysis/   sync → returns              повернення OTC до ринку: модель → стан кожної пари. Звідси сильні сигнали
+  │             structure → setups          свічки → екстремуми, злами, зони → 60 сетапів
+  │             technical, memory, teacher  перевірка сетапу на цій парі; пам'ять; щоденний урок
+  │             analyst, journal            вибір найкращої угоди; щоденник сигналів і результатів
+src/knowledge/  rules, principles           правила з джерелами, показуються в Telegram і йдуть у Gemini
+  │             measured                    як часто виграє кожен сетап (пише `npm run study`)
+src/ai/         gemini, advisor             друга думка й відповіді на запитання
+src/telegram/   api, texts, bot             розмова з власником
+src/bot.js      Bot                         усе разом: update() і work() щохвилини
+src/worker.js   QuoteHub                    Cloudflare: будильник щохвилини, сторінка, CSV
+cli/bot.js      npm start                   те саме на комп'ютері
 ```
 
 - Звичайний JavaScript (ES-модулі), без збірки. Код бота не має залежностей, `wrangler` потрібен лише для запуску на Cloudflare.
@@ -40,16 +50,23 @@ src/worker.js  QuoteHub                     Durable Object: будильник �
 ## Звідки аналізу брати дані
 
 ```js
-const feed = new QuoteFeed({ openSocket: openNodeSocket }); // на Cloudflare – openWorkerSocket
-await feed.start();
+const bot = new Bot({ sql, openSocket, secrets, log });     // src/bot.js; на комп'ютері див. cli/bot.js
+await bot.update();                                          // щохвилини: свіжі тіки, результати, сигнали
+await bot.work();                                            // решта хвилини: архів, свічки, урок
 
-feed.active();                                   // відкриті пари: symbol, payout, expiries…, найкраща виплата перша
-await feed.recentCandles('EURUSD_otc', 60);      // { closed, forming }: до 150 останніх свічок, точні до цієї секунди
-await feed.ticksBetween('EURUSD_otc', from, to); // тіки за останні 12 годин
-await downloadCandles(await feed.historyClient(), 'EURUSD_otc', PERIODS.m1, from, to); // свічки за минулі роки
-archive.payouts(from, to);                       // якими були виплати насправді
+bot.feed.active();                                           // відкриті пари: symbol, payout, expiries…, найкраща виплата перша
+await bot.recorder.candles('EURUSD_otc', PERIODS.m5, 1000);  // { closed, forming, until }: точні до цієї секунди
+await bot.recorder.ticks('EURUSD_otc', from, to);            // тіки: з пам'яті, з архіву або від брокера
+await downloadCandles(await bot.feed.client({ bulk: true }), 'EURUSD_otc', PERIODS.m1, from, to); // минулі роки
+bot.archive.payouts(from, to);                               // якими були виплати насправді
+bot.analyst.returns();                                       // кандидати на повернення, найвигідніший перший
+await bot.analyst.technical({ minPayout: 70 });              // технічні сетапи просто зараз
 ```
 
-На Cloudflare після кожного `recorder.cycle()` (починається на другій секунді кожної хвилини) у пам'яті є повні тіки за останні 30–45 хвилин для всіх пар із виплатою від 70%. Це природне місце, щоб рахувати сигнал.
+## Якщо додаєш стратегію
 
-Перш ніж перевіряти стратегію на історії, прочитай «Пастки» в [docs/QUOTES.md](docs/QUOTES.md).
+1. Сетап – це рядок у `src/analysis/setups.js` і правило з джерелом у `src/knowledge/rules.js`. Тест сам перевірить, що дзеркальний графік дає дзеркальний сигнал і що сетап не бачить майбутнього.
+2. `npm run study -- download`, потім `npm run study -- setups`: скільки разів він виграв на історії всіх пар.
+3. Сильним сигнал можна назвати, лише коли перевага видна на даних, яких правило не бачило, у кожному місяці й після виплати. Досі її має тільки повернення до ринку, див. [docs/SIGNALS.md](docs/SIGNALS.md).
+
+Перш ніж перевіряти щось на історії, прочитай «Пастки» в [docs/QUOTES.md](docs/QUOTES.md).

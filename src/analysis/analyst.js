@@ -11,11 +11,20 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const SHORTEST_RETURN = 1800; // seconds: shorter options give a return too little time
 const WORTH = 0.01; // a shorter option is taken when it promises almost as much as the best one
+// Payouts of OTC pairs wander between 20% and 92%. A low one reaches a good one within an hour about every second time.
+const PATIENCE = { payout: 85, hope: 0.5, wait: HOUR / 2 };
 const CANDLES = 1000;
 const CANDLES_AT_ONCE = 450; // for a pair whose candles are not stored yet: more of them would take half a minute
 
 /** What a stake of 1 brings on average. */
 export const expectedValue = (chance, payout) => chance * (1 + payout / 100) - 1;
+
+/** Is it better to wait for a higher payout? What it may add is weighed against the risk that the pair returns meanwhile. */
+function isEarly({ chance, value, expiry, asset, view }) {
+  const gain = PATIENCE.hope * chance * Math.max(0, PATIENCE.payout - asset.payout) / 100;
+  const missed = 1 - (1 - view.back) ** (PATIENCE.wait / (expiry * 1000));
+  return gain > missed * value;
+}
 
 export class Analyst {
   #feed; #recorder; #returns; #memory; #now;
@@ -31,6 +40,7 @@ export class Analyst {
   /**
    * The best option on the return of every pair, the most valuable first. Small payouts are welcome here:
    * an almost certain return pays at 50% as well, and the value already takes the payout into account.
+   * `early`: the payout is low now and it is worth waiting for a better one.
    */
   returns(at = this.#now()) {
     const found = [];
@@ -62,14 +72,16 @@ export class Analyst {
     }).filter(Boolean);
     if (!options.length) return null;
     const most = Math.max(...options.map(({ value }) => value));
-    return options.find(({ value }) => value >= most - WORTH);
+    const best = options.find(({ value }) => value >= most - WORTH);
+    return { ...best, early: isEarly(best) };
   }
 
   /**
    * The next strong moments: for every pair, when its chance reaches `minChance` if it does not return before.
+   * The payout of that time nobody knows.
    * @returns {{ asset: object, at: number, chance: number, side: number }[]} in order of time
    */
-  plan({ minChance, minValue = 0, hours = 96 }) {
+  plan({ minChance, hours = 96 }) {
     const now = Math.ceil(this.#now() / (30 * MINUTE)) * 30 * MINUTE;
     const found = [];
     for (const asset of this.#feed.active()) {
@@ -77,7 +89,7 @@ export class Analyst {
       for (let at = now; at < now + hours * HOUR; at += 30 * MINUTE) {
         const option = this.#bestReturn(asset, at);
         if (!option) break;
-        if (option.chance < minChance || option.value < minValue) continue;
+        if (option.chance < minChance) continue;
         found.push({ asset, at, chance: option.chance, side: option.side });
         break;
       }

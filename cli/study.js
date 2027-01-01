@@ -49,7 +49,8 @@ async function saveWalks() {
     const feed = new QuoteFeed({ openSocket: openNodeSocket });
     await feed.start();
     const own = new Set([...feed.assets.keys()].sort().filter((_, i) => i % parts === part));
-    const share = { active: () => feed.active().filter(({ symbol }) => own.has(symbol)), assets: feed.assets, last: symbol => feed.last(symbol), client: options => feed.client(options) };
+    // Pairs that are closed just now are wanted too: they will open again.
+    const share = { active: () => [...feed.assets.values()].filter(({ symbol }) => own.has(symbol)), assets: feed.assets, last: symbol => feed.last(symbol), client: options => feed.client(options) };
     const watch = new ReturnWatch({ sql: openStorage(), feed: share, recorder: null, seed, log: text => console.log(`  ${text}`) });
     own.forEach(symbol => watchOf.set(symbol, watch));
     for (;;) {

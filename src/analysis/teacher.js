@@ -9,6 +9,7 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const LESSON_HOUR = 21; // UTC: the real markets are closing, the OTC pairs are as calm as ever
 const PAIRS_AT_ONCE = 6;
+const CANDLES = 1000; // before the lesson's own day, so that every setup sees the history it needs
 
 export class Teacher {
   #feed; #recorder; #memory; #now; #log;
@@ -45,14 +46,16 @@ export class Teacher {
     const until = Math.floor((this.#now() - LESSON_HOUR * HOUR) / DAY) * DAY + LESSON_HOUR * HOUR; // the last moment when a lesson was due
     const learned = this.#memory.learnedUntil ?? until - DAY;
     if (learned >= until) return null;
-    const left = this.#feed.active().filter(({ symbol }) => this.#now() - this.#feed.knownUntil(symbol) < 5 * 60_000);
-    return left.length ? { since: Math.max(learned, until - 2 * DAY), until, left, results: new Map() } : null;
+    const pairs = this.#feed.active().filter(({ symbol }) => this.#now() - this.#feed.knownUntil(symbol) < 5 * 60_000);
+    // A new bot first has to load its candles in the background: asking for them here would hold up every signal.
+    const left = pairs.filter(({ symbol }) => FRAMES.every(({ periodS }) => this.#recorder.atHand(symbol, periodS) >= CANDLES));
+    return left.length > pairs.length * 0.8 ? { since: Math.max(learned, until - 2 * DAY), until, left, results: new Map() } : null;
   }
 
   async #study(asset, since, until, results) {
     const market = asset.otc ? 'otc' : 'real';
     for (const frame of FRAMES) {
-      const { closed } = await this.#recorder.candles(asset.symbol, frame.periodS, 1000 + (until - since) / DAY * (frame.periodS === 60 ? 1440 : 0));
+      const { closed } = await this.#recorder.candles(asset.symbol, frame.periodS, CANDLES + (until - since) / DAY * (frame.periodS === 60 ? 1440 : 0));
       if (closed.length < 400) continue;
       learn(new Chart(toSeries(closed)), frame, { since, until }, (setup, horizon, wins, losses) => {
         const key = `${setup} ${market} ${frame.periodS} ${horizon}`;

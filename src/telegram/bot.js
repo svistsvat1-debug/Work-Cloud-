@@ -97,10 +97,11 @@ export class SignalBot {
   async #tellStrong() {
     const { minChance } = this.#settings;
     const open = new Set(this.#journal.open().map(({ symbol }) => symbol));
-    const due = this.#analyst.returns().filter(({ chance, value, asset }) => chance >= minChance && value >= WORTH && !open.has(asset.symbol));
+    const isDue = ({ chance, value, early }) => chance >= minChance && value >= WORTH && !early;
+    const due = this.#analyst.returns().filter(candidate => isDue(candidate) && !open.has(candidate.asset.symbol));
     for (const candidate of due.slice(0, AT_ONCE)) {
       const sure = await this.#analyst.confirm(candidate).catch(() => null);
-      if (!sure || sure.chance < minChance || sure.value < WORTH) continue;
+      if (!sure || !isDue(sure)) continue;
       const signal = this.#writeDown(sure);
       const message = await this.#tell(say.signalText(signal, sure.asset, this.#settings), { silent: this.#isQuiet() });
       this.#journal.note(signal.id, { message });
@@ -271,7 +272,7 @@ export class SignalBot {
   #writeDown(candidate, extra = {}) {
     const { kind, asset, view } = candidate;
     const details = kind === 'return'
-      ? { last: view.last, until: view.until, back: view.back, target: view.target, real: view.real, price: view.price }
+      ? { last: view.last, until: view.until, back: view.back, target: view.target, real: view.real, price: view.price, early: candidate.early }
       : { trends: view.trends, agree: view.agree, against: view.against };
     return this.#journal.add({ ...candidate, price: this.#feed.last(asset.symbol)[1], details: { ...details, ...extra } });
   }
@@ -304,7 +305,7 @@ export class SignalBot {
   }
 
   #nextStrong() {
-    return this.#analyst.plan({ minChance: this.#settings.minChance, minValue: WORTH });
+    return this.#analyst.plan({ minChance: this.#settings.minChance });
   }
 
   #plan() {
