@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -59,7 +60,14 @@ class BotApp:
         dp.include_router(router)
 
     async def start_jobs(self, bot: Bot) -> None:
-        self.scheduler.add_job(self._settle_job, "interval", minutes=1, args=[bot], id="settle")
+        self.scheduler.add_job(
+            self._settle_job,
+            "interval",
+            minutes=1,
+            args=[bot],
+            id="settle",
+            next_run_time=datetime.now(timezone.utc),
+        )
         self.scheduler.add_job(self._ingest_job, "cron", hour=6, minute=10, id="ingest")
         self.scheduler.add_job(self._review_job, "cron", day_of_week="sun", hour=7, minute=0, id="review")
         self.scheduler.start()
@@ -258,7 +266,7 @@ async def run_bot(
         await bot.session.close()
 
 
-def runtime_paused(previous_wall: float, now_wall: float, limit: float = 25.0) -> bool:
+def runtime_paused(previous_wall: float, now_wall: float, limit: float = 12.0) -> bool:
     return now_wall - previous_wall > limit
 
 
@@ -268,9 +276,9 @@ async def _watch_runtime(heartbeat: Path) -> None:
     try:
         while True:
             heartbeat.write_text(str(time.time()), encoding="utf-8")
-            await asyncio.sleep(5)
+            await asyncio.sleep(2)
             now = time.time()
-            if runtime_paused(wall, now):
+            if runtime_paused(wall, now, limit=12):
                 logger.error("Runtime pause detected (%.0fs), restarting bot", now - wall)
                 os._exit(75)
             wall = now

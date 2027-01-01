@@ -4,6 +4,11 @@ cd "$(dirname "$0")/.."
 mkdir -p data
 heartbeat="data/bot.heartbeat"
 pidfile="data/bot.pid"
+log="data/bot.log"
+
+note() {
+  echo "$(date -u +'%F %T') $*" | tee -a "$log"
+}
 
 while true; do
   rm -f "$heartbeat"
@@ -12,25 +17,26 @@ while true; do
   echo "$pid" > "$pidfile"
   started=$(date +%s)
   while kill -0 "$pid" 2>/dev/null; do
-    sleep 10
+    sleep 2
     now=$(date +%s)
     if [[ -f "$heartbeat" ]]; then
       age=$(( now - $(stat -c %Y "$heartbeat") ))
-      if (( age > 40 )); then
-        echo "$(date -u +'%F %T') heartbeat stale ${age}s, restarting bot"
+      if (( age > 12 )); then
+        note "heartbeat stale ${age}s, restarting bot"
         kill -TERM "$pid" 2>/dev/null || true
-        sleep 2
+        sleep 1
         kill -KILL "$pid" 2>/dev/null || true
         break
       fi
-    elif (( now - started > 40 )); then
-      echo "$(date -u +'%F %T') heartbeat missing, restarting bot"
+    elif (( now - started > 20 )); then
+      note "heartbeat missing, restarting bot"
       kill -TERM "$pid" 2>/dev/null || true
-      sleep 2
+      sleep 1
       kill -KILL "$pid" 2>/dev/null || true
       break
     fi
   done
   wait "$pid" 2>/dev/null || true
-  sleep 2
+  note "bot process stopped, starting again"
+  sleep 1
 done
