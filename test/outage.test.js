@@ -78,6 +78,8 @@ test('о 23:00 UTC брокер забуває всі тіки, а бот не �
   await bot.run(midnight);
   await pass(midnight + 200 - Date.now()); // the bot does not know about it yet
   await assert.rejects(during(bot.recorder.ticks('TNDUSD_otc', ...lastBlock)), RangeError);
+  await pass(midnight + 600 - Date.now());
+  await assertLastCandles(bot, broker, 'EURUSD_otc', PERIODS.m1, 300); // no new tick of its own yet, but others have come
   for (let minute = 0; minute < 13; minute++) {
     await bot.run(midnight + minute * MINUTE + 3 * SECOND);
     for (const periodS of [PERIODS.s5, PERIODS.s30, PERIODS.m1, PERIODS.m5, PERIODS.h1]) await assertLastCandles(bot, broker, 'EURUSD_otc', periodS, 300);

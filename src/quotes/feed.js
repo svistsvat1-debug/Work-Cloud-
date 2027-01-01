@@ -35,6 +35,7 @@ export class QuoteFeed {
   #watched = new Set();
   #pairs = new Map();
   #streamEpoch = 0; // grows each time the stream breaks
+  #streamAt = -Infinity; // when the stream brought its last tick, of any pair
   #lags = [];
   #oldFrames = 0; // frames of the connections that we have closed
   #assets = signal();
@@ -249,6 +250,7 @@ export class QuoteFeed {
       const pair = this.#pair(event.symbol);
       if (event.ticks.length) pair.series.merge(event.ticks);
     } else if (event.kind === 'ticks') {
+      this.#streamAt = receivedAt;
       for (const { symbol, t, price } of event.ticks) this.#liveTick(symbol, t, price, receivedAt);
     }
   }
@@ -296,10 +298,11 @@ export class QuoteFeed {
     return (await Promise.all(pages)).flat();
   }
 
-  /** No tick of the pair before this moment is missing. A live pair never pauses for a whole second, so the last tick tells a little more. */
-  #completeUntil(pair) {
-    return pair.live ? Math.max(pair.until, Math.min(pair.until + 1000, this.#now() - SETTLE_MS)) : pair.until;
-  }
+  /**
+   * No tick of the pair before this moment is missing. All live pairs share one connection, so a tick of any of them
+   * proves that the older ones have arrived too. When the connection dies silently, this moment stands still.
+   */
+  #completeUntil(pair) { return pair.live ? Math.max(pair.until, this.#streamAt - SETTLE_MS) : pair.until; }
 
   #pair(symbol) {
     let pair = this.#pairs.get(symbol);
