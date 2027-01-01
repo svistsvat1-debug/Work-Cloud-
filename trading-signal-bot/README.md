@@ -50,6 +50,13 @@ python -m trading_bot bot
 bash scripts/run_bot.sh
 ```
 
+Постійний безкоштовний запуск: сервер Oracle Always Free. Після створення Ubuntu-сервера і додавання SSH-ключа:
+
+```bash
+bash deploy/push-to-oracle.sh <server-ip>
+```
+
+
 Інші команди:
 
 ```bash
