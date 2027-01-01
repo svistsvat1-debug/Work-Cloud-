@@ -12,7 +12,7 @@
 
   /* ---------- налаштування ---------- */
 
-  const DEF = { on: true, fvg: true, ob: true, levels: true, channel: true, structure: false, patterns: 'all', shapes: false, signals: true, sound: true, exp: 'auto', minPower: 1 };
+  const DEF = { on: true, fvg: true, ob: true, levels: true, channel: true, structure: false, patterns: 'all', preview: true, shapes: false, signals: true, sound: true, exp: 'auto', minPower: 1 };
   const KEY = 'pocket-markup-2';
   let cfg = Object.assign({}, DEF);
   try { Object.assign(cfg, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { /* приватний режим */ }
@@ -31,7 +31,7 @@
     const n = parseInt(hex.slice(1), 16);
     return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
   };
-  const fmt = (s) => (s < 60 ? `${s} с` : s % 60 ? `${Math.floor(s / 60)} мин ${s % 60} с` : `${s / 60} мин`);
+  const fmt = (s) => (s < 60 ? `${s} с` : s % 60 ? `${Math.floor(s / 60)} хв ${s % 60} с` : `${s / 60} хв`);
 
   /* ---------- пошук графіка на сторінці ---------- */
 
@@ -88,7 +88,7 @@
     if (missing || performance.now() - since < 5000 || !document.body) return;
     missing = document.createElement('div');
     missing.setAttribute('data-pocket-markup-lost', '');
-    missing.textContent = 'Разметка: график не найден';
+    missing.textContent = 'Розмітка: графік не знайдено';
     missing.style.cssText = `position:fixed;left:50%;top:70px;transform:translateX(-50%);z-index:2147482000;pointer-events:none;padding:8px 12px;border-radius:16px;border:1.5px solid ${C.level};background:${C.bg};color:${C.level};font:700 12px -apple-system,"SF Pro Text","Noto Sans",sans-serif;white-space:nowrap`;
     document.body.appendChild(missing);
   }
@@ -107,10 +107,10 @@
     const pm = plot.pointsManager;
     const pts = pm && pm.points;
     const el = plot.currentElement;
-    if (!pts || pts.length < 20 || !el) { note = 'Загрузка графика…'; return null; }
-    if (plot.chartType !== 2 && plot.chartType !== 3) { note = 'Включи тип графика «Свечи»'; return null; }
+    if (!pts || pts.length < 20 || !el) { note = 'Завантаження графіка…'; return null; }
+    if (plot.chartType !== 2 && plot.chartType !== 3) { note = 'Увімкни тип графіка «Свічки»'; return null; }
     const P = el.pointsInElement;
-    if (!(P >= 5)) { note = 'Включи тип графика «Свечи»'; return null; }
+    if (!(P >= 5)) { note = 'Увімкни тип графіка «Свічки»'; return null; }
     note = '';
     const key = `${comp.props.symbol}|${P}`;
     const n = pts.length, lastPt = pts[n - 1];
@@ -173,8 +173,14 @@
     dirty = true;
   }
 
-  /* щойно відкрита свічка завжди схожа на харамі чи доджі, тому чекаємо 40% її часу */
-  const formingNow = () => (feed.lastT - feed.open >= feed.P * 0.4 ? eng.forming(feed.form) : null);
+  /* Патерн на незакритій свічці ще зміниться: на 40% її часу до закриття доживає третина, на 80% — половина.
+     Тому прогноз показуємо лише наприкінці свічки і тільки якщо він тримається, а не блимає. */
+  function formingNow() {
+    if (!cfg.preview || feed.lastT - feed.open < feed.P * 0.8) { feed.fKey = ''; return null; }
+    const p = eng.forming(feed.form), key = p ? p.id + p.dir : '';
+    if (key !== feed.fKey) { feed.fKey = key; feed.fSince = feed.lastT; }
+    return p && feed.lastT - feed.fSince >= Math.min(1.5, feed.P * 0.03) ? p : null;
+  }
 
   /* ---------- час угоди та виплата з панелі платформи ---------- */
 
@@ -432,7 +438,7 @@
   /* підтримка й опір: такі самі зони, як FVG та OB; що більше дотиків, то яскравіше */
   function drawLevels(v) {
     const { support, resistance } = eng.supportResistance(v.f.price), out = [];
-    for (const [l, name] of [[resistance, 'Сопротивление'], [support, 'Поддержка']]) {
+    for (const [l, name] of [[resistance, 'Опір'], [support, 'Підтримка']]) {
       if (!l) continue;
       const x0 = Math.max(-10, v.X(l.t0)), m = v.Y(l.p), y0 = Math.min(v.Y(l.hi), m - 4), y1 = Math.max(v.Y(l.lo), m + 4);
       if (y1 < 0 || y0 > v.floor || x0 > v.R) continue;
@@ -524,24 +530,12 @@
     label(s.name.replace(/ [↑↓]$/, '') + a, '#e8eef8', [0, 1, 2].reduce((l, k) => l.concat([[x, up ? top[1] - 20 - 17 * k : top[1] + 6 + 17 * k], [x + 50, up ? top[1] - 20 - 17 * k : top[1] + 6 + 17 * k]]), []), taken, { max: 200 });
   }
 
-  /* Один патерн: той, що є зараз. Або на поточній свічці, або на щойно закритій. Минулі не показуємо. */
+  /* Один патерн: на щойно закритій свічці, тримається, доки йде наступна. Минулі не показуємо. */
   function currentPattern(v) {
-    const weight = (p) => (p.place ? 100 : 0) + p.w;
     const last = eng.patterns[eng.patterns.length - 1];
-    let best = null;
-    for (const p of [v.f.forming, last && last.i === v.n - 1 ? last : null]) {
-      if (!p) continue;
-      let dir = p.dir, place = p.place;
-      if (!dir) { // доджи чи волчок мають напрям лише біля зони або рівня, від якої можлива реакція
-        const up = eng.placeOf(p.i, p.n, 1, v.f.form), down = eng.placeOf(p.i, p.n, -1, v.f.form);
-        if (!up === !down) continue;
-        dir = up ? 1 : -1; place = up || down;
-      }
-      if (cfg.patterns === 'zone' && !place) continue;
-      const q = Object.assign({}, p, { dir, place, live: p === v.f.forming });
-      if (!best || weight(q) > weight(best)) best = q;
-    }
-    return best;
+    const ok = (p) => (p && (cfg.patterns !== 'zone' || p.place) ? p : null);
+    const done = ok(last && last.i === v.n - 1 ? last : null), live = ok(v.f.forming);
+    return live && (!done || live.score > done.score) ? Object.assign({ live: true }, live) : done;
   }
 
   /* тонкий прямокутник по тілах свічок (тіні не входять), назва і стрілка */
@@ -557,11 +551,11 @@
     }
     if (x1 < 0 || x0 > v.R) return;
     if (y1 - y0 < 7) { const m = (y0 + y1) / 2; y0 = m - 3.5; y1 = m + 3.5; } // доджи: тіло майже нульове
-    g.strokeStyle = rgba(C.marker, 0.9); g.lineWidth = 1;
-    g.setLineDash(p.live ? [3, 2] : []); // пунктир: свічка ще не закрилась
+    g.strokeStyle = rgba(C.marker, p.live ? 0.6 : 0.95); g.lineWidth = 1;
+    g.setLineDash(p.live ? [3, 2] : []); // пунктир і «?»: свічка ще не закрилась
     box(x0, y0, x1 - x0, y1 - y0, 2); g.stroke(); g.setLineDash([]);
 
-    const text = `${p.name.replace(/ [↑↓]$/, '')} ${p.dir > 0 ? '↑' : '↓'}`;
+    const text = `${p.name}${p.live ? '?' : ''} ${p.dir > 0 ? '↑' : '↓'}`;
     g.font = FONT_P;
     const w = g.measureText(text).width + 10, x = (x0 + x1) / 2 - w / 2, spots = [];
     // впритул до прямокутника: бажано з боку входу, але краще з іншого боку, ніж далеко
@@ -577,7 +571,7 @@
     const s = banner, y = v.Y(s.price), e = { s, y, x: v.X(s.t), R: v.R };
     if (!fresh) return e;
     const pay = readPanel().payout; // за низької виплати треба вгадувати значно частіше, тож про це варто знати до входу
-    e.text = `${s.dir > 0 ? 'ВВЕРХ ↑' : 'ВНИЗ ↓'} ${fmt(s.exp)}${pay && pay < 80 ? ` · выплата ${pay}%` : ''}`;
+    e.text = `${s.dir > 0 ? 'ВГОРУ ↑' : 'ВНИЗ ↓'} ${fmt(s.exp)}${pay && pay < 80 ? ` · виплата ${pay}%` : ''}`;
     g.font = FONT_B;
     const w = g.measureText(e.text).width + 16, h = 24;
     e.r = { x: Math.max(4, Math.min(v.nowX + 10, W - w - 4)), y: Math.max(4, Math.min(v.floor - h - 4, s.dir > 0 ? y + 10 : y - 10 - h)), w, h };
@@ -605,7 +599,7 @@
     chip = document.createElement('button');
     chip.type = 'button';
     chip.setAttribute('data-pocket-markup-chip', '');
-    chip.setAttribute('aria-label', 'Авторазметка: статус и настройки');
+    chip.setAttribute('aria-label', 'Авторозмітка: статус і налаштування');
     chip.style.cssText = `position:absolute;right:6px;top:51px;z-index:5;min-width:36px;height:36px;padding:0;display:flex;align-items:center;justify-content:center;border-radius:18px;border:1.5px solid ${C.muted};background:${C.bg};color:#fff;font:700 12px -apple-system,"SF Pro Text","Noto Sans",sans-serif;letter-spacing:.2px;white-space:nowrap;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent`;
     const stop = (e) => e.stopPropagation();
     for (const t of ['touchstart', 'touchmove', 'touchend', 'mousedown', 'mouseup', 'pointerdown']) chip.addEventListener(t, stop, { passive: true });
@@ -622,7 +616,7 @@
     if (!chip) return;
     let text = '', col = C.muted, big = false;
     if (cfg.on && !f) text = note;
-    else if (cfg.on && stale) { text = 'Нет новых цен'; col = C.down; }
+    else if (cfg.on && stale) { text = 'Немає нових цін'; col = C.down; }
     else if (cfg.on && cfg.signals) {
       const nx = fresh ? null : eng.next(f.price), dir = fresh ? banner.dir : nx && nx.atr < 0.5 ? nx.zone.dir : 0;
       if (dir) { text = dir > 0 ? '↑' : '↓'; big = true; col = !fresh ? C.level : dir > 0 ? C.up : C.down; }
@@ -670,21 +664,22 @@
       @media (prefers-reduced-motion:reduce){*{transition:none!important}}
     </style>
     <div class="bg"></div>
-    <div class="card" role="dialog" aria-modal="true" aria-label="Настройки авторазметки">
-      <div class="head"><h2>Авторазметка</h2><button type="button" class="x">Закрыть</button></div>
-      ${sw('on', 'Разметка')}
+    <div class="card" role="dialog" aria-modal="true" aria-label="Налаштування авторозмітки">
+      <div class="head"><h2>Авторозмітка</h2><button type="button" class="x">Закрити</button></div>
+      ${sw('on', 'Розмітка')}
       ${sw('fvg', 'FVG')}
       ${sw('ob', 'Ордер-блоки')}
-      ${sw('levels', 'Поддержка и сопротивление')}
-      ${sw('channel', 'Трендовый канал')}
-      ${sw('signals', 'Сигнал при касании зоны')}
-      ${sw('sound', 'Звук сигнала')}
-      ${sw('shapes', 'Фигуры')}
+      ${sw('levels', 'Підтримка й опір')}
+      ${sw('channel', 'Трендовий канал')}
+      ${sw('signals', 'Сигнал при дотику до зони')}
+      ${sw('sound', 'Звук сигналу')}
+      ${sw('shapes', 'Фігури')}
       ${sw('structure', 'Структура: HH, HL, BOS')}
-      <h3>Свечные паттерны</h3>${seg('patterns', [['all', 'Все'], ['zone', 'От зон и уровней'], ['off', 'Нет']])}
-      <h3>Время сделки</h3>${seg('exp', [['auto', 'Как в Auto-close'], [0, '1 свеча'], [60, '1 мин'], [180, '3 мин'], [300, '5 мин'], [600, '10 мин'], [900, '15 мин']])}
-      <h3>Сигналы</h3>${seg('minPower', [[1, 'Все'], [2, 'Сильные'], [3, 'Самые сильные']])}
-      <div class="stat"><b>${all ? `Твои живые сигналы: ${win} из ${all} (${Math.round((win / all) * 100)}%)` : 'Живых сигналов пока нет'}</b>${even ? `При выплате ${pay}% в ноль выходишь от ${one(even)}%. ` : ''}${all && all < 100 ? 'До 100 сигналов процент случайный. ' : ''}На истории сигналы дают около 50%, как монета: смотри на разметку, а не только на стрелку.${all ? '<button type="button" class="reset">Очистить статистику</button>' : ''}</div>
+      <h3>Свічкові патерни</h3>${seg('patterns', [['all', 'Усі'], ['zone', 'Біля зон і рівнів'], ['off', 'Вимкнено']])}
+      ${sw('preview', 'Прогноз до закриття свічки')}
+      <h3>Час угоди</h3>${seg('exp', [['auto', 'Як в Auto-close'], [0, '1 свічка'], [60, '1 хв'], [180, '3 хв'], [300, '5 хв'], [600, '10 хв'], [900, '15 хв']])}
+      <h3>Сигнали</h3>${seg('minPower', [[1, 'Усі'], [2, 'Сильні'], [3, 'Найсильніші']])}
+      <div class="stat"><b>${all ? `Твої живі сигнали: ${win} з ${all} (${Math.round((win / all) * 100)}%)` : 'Живих сигналів поки немає'}</b>${even ? `При виплаті ${pay}% у нуль виходиш від ${one(even)}%. ` : ''}${all && all < 100 ? 'До 100 сигналів відсоток випадковий. ' : ''}На історії сигнали й патерни вгадують близько 50%, як монета. Це розмітка, а не гарантія.${all ? '<button type="button" class="reset">Очистити статистику</button>' : ''}</div>
     </div>`;
     const redo = () => { save(); dirty = true; };
     root.querySelector('.bg').onclick = root.querySelector('.x').onclick = toggleSheet;

@@ -3,13 +3,15 @@
  * Правило: кожен розрахунок бачить лише те, що було відомо на той момент
  * (свічки додаються по одній через push), тому розмітка не перемальовується заднім числом.
  *
- * Свічка: { t: час відкриття (с), o, h, l, c, v: тиковий об'єм }
+ * Свічка: { t: час відкриття (с), o, h, l, c }
  */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.PMEngine = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./patterns.js'));
+  else root.PMEngine = factory(root.PMPatterns);
+})(typeof self !== 'undefined' ? self : this, function (patterns) {
   'use strict';
+
+  const { patternsAt } = patterns;
 
   const DEFAULTS = {
     pivot: 3, // свічок зліва і справа для свінгу
@@ -21,129 +23,7 @@
   };
 
   const max = Math.max, min = Math.min, abs = Math.abs;
-
-  /* ---------- свічкові патерни ---------- */
-
-  const body = (c) => abs(c.c - c.o);
-  const range = (c) => c.h - c.l;
-  const up = (c) => c.c > c.o;
-  const down = (c) => c.c < c.o;
-  const upper = (c) => c.h - max(c.o, c.c);
-  const lower = (c) => min(c.o, c.c) - c.l;
-  const mid = (c) => (c.o + c.c) / 2;
-  const top = (c) => max(c.o, c.c);
-  const bot = (c) => min(c.o, c.c);
-
-  /**
-   * Усі патерни, що закінчуються свічкою i. a = ATR на цей момент.
-   * dir: 1 вгору, -1 вниз, 0 нейтральний. n = скільки свічок обводити. w = вага (важливіший перемагає).
-   * Патерни, які вимагають розриву ціни (gap), описані без нього: на Pocket Option
-   * наступна свічка відкривається там, де закрилась попередня.
-   */
-  function patternsAt(cs, i, a) {
-    const out = [];
-    const c = cs[i], b1 = cs[i - 1], b2 = cs[i - 2], b3 = cs[i - 3], b4 = cs[i - 4];
-    if (!c || !b2 || !(a > 0)) return out;
-    const add = (name, dir, n, w) => out.push({ name, dir, n, w, i });
-    // рух перед патерном довжиною n свічок
-    const before = (n) => {
-      const e = i - n, s = max(0, e - 5);
-      if (e - s < 2) return 0;
-      const d = cs[e].c - cs[s].o;
-      return d > 0.8 * a ? 1 : d < -0.8 * a ? -1 : 0;
-    };
-    const R = range(c), B = body(c), U = upper(c), L = lower(c);
-    const long = (x) => body(x) >= 0.6 * a && body(x) >= 0.55 * range(x);
-    const small = (x) => body(x) <= 0.3 * a;
-    const doji = (x) => range(x) >= 0.25 * a && body(x) <= 0.1 * range(x);
-    const near = (x, y, k) => abs(x - y) <= (k || 0.08) * a;
-
-    /* 1 свічка */
-    if (R >= 0.4 * a) {
-      const p = before(1);
-      const isDoji = B <= 0.1 * R;
-      if (isDoji) {
-        if (L >= 0.65 * R && U <= 0.12 * R) add('Доджи-стрекоза', 1, 1, 42);
-        else if (U >= 0.65 * R && L <= 0.12 * R) add('Доджи-надгробие', -1, 1, 42);
-        else if (R >= 1.1 * a) add('Длинноногий доджи', 0, 1, 26);
-        else add('Доджи', 0, 1, 20);
-      } else if (L >= 2 * B && L >= 0.55 * R && U <= 0.2 * R) {
-        if (p <= 0) add('Молот', 1, 1, 50);
-        else add('Повешенный', -1, 1, 40);
-      } else if (U >= 2 * B && U >= 0.55 * R && L <= 0.2 * R) {
-        if (p >= 0) add('Падающая звезда', -1, 1, 50);
-        else add('Перевёрнутый молот', 1, 1, 40);
-      } else if (B >= 0.92 * R && B >= 1.1 * a) {
-        add(up(c) ? 'Марубозу ↑' : 'Марубозу ↓', up(c) ? 1 : -1, 1, 34);
-      } else if (up(c) && B >= 0.9 * a && L <= 0.04 * R && p < 0) add('Захват за пояс ↑', 1, 1, 36);
-      else if (down(c) && B >= 0.9 * a && U <= 0.04 * R && p > 0) add('Захват за пояс ↓', -1, 1, 36);
-      else if (B <= 0.3 * R && U >= 0.25 * R && L >= 0.25 * R) add('Волчок', 0, 1, 14);
-    }
-
-    /* 2 свічки */
-    {
-      const p = before(2), x = b1;
-      const Bx = body(x);
-      if (up(c) && down(x) && B > Bx * 1.05 && c.c > x.o && c.o <= x.c + 0.05 * a && B >= 0.5 * a && Bx >= 0.12 * a)
-        add('Бычье поглощение', 1, 2, p < 0 ? 64 : 56);
-      if (down(c) && up(x) && B > Bx * 1.05 && c.c < x.o && c.o >= x.c - 0.05 * a && B >= 0.5 * a && Bx >= 0.12 * a)
-        add('Медвежье поглощение', -1, 2, p > 0 ? 64 : 56);
-      if (down(x) && long(x) && up(c) && c.c > mid(x) && c.c < x.o && p <= 0 && B >= 0.4 * a && L <= 0.35 * R)
-        add('Просвет в облаках', 1, 2, 54);
-      if (up(x) && long(x) && down(c) && c.c < mid(x) && c.c > x.o && p >= 0 && B >= 0.4 * a && U <= 0.35 * R)
-        add('Завеса из тёмных облаков', -1, 2, 54);
-      if (long(x) && top(c) <= top(x) + 0.03 * a && bot(c) >= bot(x) - 0.03 * a && B <= 0.45 * Bx) {
-        const cross = doji(c);
-        if (down(x) && p <= 0) add(cross ? 'Крест харами ↑' : up(c) ? 'Харами ↑' : 'Поникший голубь', 1, 2, cross ? 47 : 44);
-        if (up(x) && p >= 0) add(cross ? 'Крест харами ↓' : down(c) ? 'Харами ↓' : 'Ястреб', -1, 2, cross ? 47 : 44);
-      }
-      if (near(c.l, x.l, 0.06) && down(x) && up(c) && p < 0 && R >= 0.5 * a && range(x) >= 0.5 * a) add('Пинцет снизу', 1, 2, 52);
-      if (near(c.h, x.h, 0.06) && up(x) && down(c) && p > 0 && R >= 0.5 * a && range(x) >= 0.5 * a) add('Пинцет сверху', -1, 2, 52);
-      if (c.h < x.h && c.l > x.l && range(x) >= 0.9 * a) add('Внутренний бар', 0, 2, 16);
-      if (c.h > x.h && c.l < x.l && R >= 1.3 * a && B >= 0.4 * R) add(up(c) ? 'Внешний бар ↑' : 'Внешний бар ↓', up(c) ? 1 : -1, 2, 38);
-      if (down(x) && down(c) && near(c.c, x.c, 0.04) && p < 0 && long(x)) add('Равные закрытия ↑', 1, 2, 30);
-      if (up(x) && up(c) && near(c.c, x.c, 0.04) && p > 0 && long(x)) add('Равные закрытия ↓', -1, 2, 30);
-      if (down(x) && long(x) && up(c) && B >= 0.12 * a && p < 0 && c.c <= mid(x) && c.c > x.c + 0.2 * Bx && c.c < x.o && B > 0.45 * Bx * 0.5)
-        add('Толчок ↓', -1, 2, 18);
-    }
-
-    /* 3 свічки */
-    {
-      const p = before(3), x = b2, y = b1;
-      if (down(x) && long(x) && body(y) <= 0.35 * body(x) && up(c) && c.c > mid(x) && top(y) <= mid(x) && B >= 0.5 * a)
-        add(doji(y) ? 'Утренняя доджи-звезда' : 'Утренняя звезда', 1, 3, 74);
-      if (up(x) && long(x) && body(y) <= 0.35 * body(x) && down(c) && c.c < mid(x) && bot(y) >= mid(x) && B >= 0.5 * a)
-        add(doji(y) ? 'Вечерняя доджи-звезда' : 'Вечерняя звезда', -1, 3, 74);
-      const solid = (s) => body(s) >= 0.5 * a && body(s) >= 0.6 * range(s);
-      if (up(x) && up(y) && up(c) && solid(x) && solid(y) && solid(c) && y.c > x.c && c.c > y.c) {
-        if (body(c) < body(y) && body(y) < body(x) && U > 0.3 * R) add('Отбитое наступление', -1, 3, 46);
-        else add('Три белых солдата', 1, 3, 68);
-      }
-      if (down(x) && down(y) && down(c) && solid(x) && solid(y) && solid(c) && y.c < x.c && c.c < y.c) add('Три чёрные вороны', -1, 3, 68);
-      const inside = top(y) <= top(x) && bot(y) >= bot(x) && body(y) <= 0.6 * body(x);
-      if (down(x) && long(x) && inside && up(y) && up(c) && c.c > x.o) add('Три внутри ↑', 1, 3, 66);
-      if (up(x) && long(x) && inside && down(y) && down(c) && c.c < x.o) add('Три внутри ↓', -1, 3, 66);
-      const engUp = down(x) && up(y) && y.c > x.o && y.o <= x.c + 0.05 * a && body(y) > body(x) && body(x) >= 0.12 * a;
-      const engDn = up(x) && down(y) && y.c < x.o && y.o >= x.c - 0.05 * a && body(y) > body(x) && body(x) >= 0.12 * a;
-      if (engUp && up(c) && c.c > y.c && p <= 0) add('Три снаружи ↑', 1, 3, 70);
-      if (engDn && down(c) && c.c < y.c && p >= 0) add('Три снаружи ↓', -1, 3, 70);
-      if (doji(x) && doji(y) && doji(c)) add('Три звезды', p < 0 ? 1 : p > 0 ? -1 : 0, 3, 48);
-      if (down(x) && up(y) && down(c) && near(x.c, c.c, 0.05) && y.c > x.o && p < 0) add('Сэндвич ↑', 1, 3, 45);
-      if (up(x) && down(y) && up(c) && near(x.c, c.c, 0.05) && y.c < x.o && p > 0) add('Сэндвич ↓', -1, 3, 45);
-    }
-
-    /* 4–5 свічок */
-    if (b3 && b4) {
-      if (up(b3) && up(b2) && up(b1) && b2.c > b3.c && b1.c > b2.c && down(c) && c.o >= b1.c - 0.05 * a && c.c < b3.o) add('Тройной удар ↑', 1, 4, 72);
-      if (down(b3) && down(b2) && down(b1) && b2.c < b3.c && b1.c < b2.c && up(c) && c.o <= b1.c + 0.05 * a && c.c > b3.o) add('Тройной удар ↓', -1, 4, 72);
-      const midSmall = [b3, b2, b1].every((x) => small(x) || body(x) <= 0.4 * body(b4));
-      if (midSmall && up(b4) && long(b4) && long(c) && up(c) && c.c > b4.c && [b3, b2, b1].every((x) => x.l >= b4.l && x.c <= b4.h)) add('Три метода ↑', 1, 5, 76);
-      if (midSmall && down(b4) && long(b4) && long(c) && down(c) && c.c < b4.c && [b3, b2, b1].every((x) => x.h <= b4.h && x.c >= b4.l)) add('Три метода ↓', -1, 5, 76);
-      if (down(b4) && long(b4) && down(b3) && b2.c < b3.c + 0.1 * a && b1.c < b2.c + 0.1 * a && small(b2) && small(b1) && up(c) && long(c) && c.c > b3.o) add('Отрыв ↑', 1, 5, 62);
-      if (up(b4) && long(b4) && up(b3) && b2.c > b3.c - 0.1 * a && b1.c > b2.c - 0.1 * a && small(b2) && small(b1) && down(c) && long(c) && c.c < b3.o) add('Отрыв ↓', -1, 5, 62);
-    }
-    return out.sort((x, y) => y.w - x.w);
-  }
+  const up = (c) => c.c > c.o, down = (c) => c.c < c.o;
 
   /* ---------- рушій ---------- */
 
@@ -242,7 +122,7 @@
       const a = this.atrNow(), tol = 0.3 * a, why = [];
       const over = (b, t) => t >= z.bot - tol && b <= z.top + tol;
       if (this.zones.some((q) => q !== z && q.kind !== z.kind && q.dir === z.dir && q.dead === null && over(q.bot, q.top))) why.push(z.kind === 'FVG' ? 'OB' : 'FVG');
-      if (this.levels.some((l) => over(l.p, l.p))) why.push('уровень');
+      if (this.levels.some((l) => over(l.p, l.p))) why.push('рівень');
       const ch = this.channel;
       if (ch && ch.dir !== -z.dir) {
         const l = z.dir > 0 ? ch.low : ch.high, y = l && lineAt(l, i);
@@ -465,16 +345,16 @@
         const [x, y, z] = arr.slice(-3);
         const A = arr[arr.length - 2], B = arr[arr.length - 1];
         if (!A || B.i < i - this.o.pivot) continue;
-        if (z && eq(x, y) && eq(y, z) && z.i - x.i >= 10 && depth(x, z, kind) >= 1.5 * a) put(kind > 0 ? 'Тройная вершина' : 'Тройное дно', -kind, x.i, z.i, zig([x, y, z], kind));
-        else if (z && (y.p - x.p) * kind > 0.8 * a && (y.p - z.p) * kind > 0.8 * a && abs(x.p - z.p) <= 0.8 * a) put(kind > 0 ? 'Голова и плечи' : 'Перевёрнутые голова и плечи', -kind, x.i, z.i, zig([x, y, z], kind));
-        else if (eq(A, B) && B.i - A.i >= 5 && depth(A, B, kind) >= 1.6 * a) put(kind > 0 ? 'Двойная вершина' : 'Двойное дно', -kind, A.i, B.i, zig([A, B], kind));
+        if (z && eq(x, y) && eq(y, z) && z.i - x.i >= 10 && depth(x, z, kind) >= 1.5 * a) put(kind > 0 ? 'Потрійна вершина' : 'Потрійне дно', -kind, x.i, z.i, zig([x, y, z], kind));
+        else if (z && (y.p - x.p) * kind > 0.8 * a && (y.p - z.p) * kind > 0.8 * a && abs(x.p - z.p) <= 0.8 * a) put(kind > 0 ? 'Голова і плечі' : 'Перевернуті голова і плечі', -kind, x.i, z.i, zig([x, y, z], kind));
+        else if (eq(A, B) && B.i - A.i >= 5 && depth(A, B, kind) >= 1.6 * a) put(kind > 0 ? 'Подвійна вершина' : 'Подвійне дно', -kind, A.i, B.i, zig([A, B], kind));
       }
       const h1 = hs[hs.length - 2], h2 = hs[hs.length - 1], l1 = ls[ls.length - 2], l2 = ls[ls.length - 1];
       if (h1 && l1 && max(h2.i, l2.i) - min(h1.i, l1.i) <= 45 && max(h1.i, l1.i) < min(h2.i, l2.i)) {
         const dh = (h2.p - h1.p) / a, dl = (l2.p - l1.p) / a, f = min(h1.i, l1.i), t = max(h2.i, l2.i), L = [[h1, h2], [l1, l2]];
-        if (abs(dh) < 0.3 && dl > 0.7) put('Восходящий треугольник', 1, f, t, L);
-        else if (abs(dl) < 0.3 && dh < -0.7) put('Нисходящий треугольник', -1, f, t, L);
-        else if (dh < -0.6 && dl > 0.6) put('Треугольник', 0, f, t, L);
+        if (abs(dh) < 0.3 && dl > 0.7) put('Висхідний трикутник', 1, f, t, L);
+        else if (abs(dl) < 0.3 && dh < -0.7) put('Спадний трикутник', -1, f, t, L);
+        else if (dh < -0.6 && dl > 0.6) put('Трикутник', 0, f, t, L);
         else if (dh > 0.4 && dl > dh + 0.6) put('Клин ↓', -1, f, t, L);
         else if (dl < -0.4 && dh < dl - 0.6) put('Клин ↑', 1, f, t, L);
       }
@@ -494,7 +374,7 @@
         if (z.touched === null || z.touched < i - n || z.at > i - n + 1 || z.i0 >= i - n + 1 || (z.dead !== null && z.dead < i - n + 1) || (dir && z.dir !== dir)) continue;
         if (!res.includes(z.kind) && edgeIn(z.bot, z.top)) res.push(z.kind);
       }
-      if (this.levels.some((l) => edgeIn(l.lo, l.hi))) res.push('уровень');
+      if (this.levels.some((l) => edgeIn(l.lo, l.hi))) res.push('рівень');
       const ch = this.channel;
       if (ch) {
         const near = (l, x) => l && abs(x - lineAt(l, i)) <= ch.band + tol;
@@ -503,33 +383,36 @@
       return res.slice(0, 2).join('+');
     }
 
-    _pattern(i) {
-      const p = patternsAt(this.c, i, this.atr[i])[0];
-      if (!p) return;
-      p.t = this.c[i].t;
-      p.t0 = this.c[i - p.n + 1].t;
-      p.place = this.placeOf(i, p.n, p.dir);
-      // новий важливіший патерн накриває попередній на тих самих свічках, слабший не додається
-      for (let k = this.patterns.length - 1; k >= 0; k--) {
-        const q = this.patterns[k];
-        if (q.i <= i - p.n) break;
-        const qs = (q.place ? 100 : 0) + q.w, ps = (p.place ? 100 : 0) + p.w;
-        if (qs > ps) return;
-        this.patterns.splice(k, 1);
+    /* найважливіший патерн, що закінчується свічкою i. Розворот без попереднього руху дійсний лише біля зони, рівня чи каналу. */
+    _best(cs, k, i, extra) {
+      let best = null;
+      const both = {};
+      for (const p of patternsAt(cs, k, this.atrNow())) {
+        p.i = i;
+        p.place = this.placeOf(i, p.n, p.dir, extra);
+        if (!p.ctx && !p.place) continue;
+        if (!p.ctx) { // симетрична свічка між двома зонами напряму не має
+          if (both[p.id] && both[p.id].dir !== p.dir) { if (best === both[p.id]) best = null; continue; }
+          both[p.id] = p;
+        }
+        p.score = p.w + (p.place ? 12 : 0);
+        if (!best || p.score > best.score) best = p;
       }
+      if (best) { best.t = cs[k].t; best.t0 = cs[k - best.n + 1].t; }
+      return best;
+    }
+
+    _pattern(i) {
+      const p = this._best(this.c, i, i);
+      if (!p) return;
       this.patterns.push(p);
       if (this.patterns.length > 300) this.patterns.splice(0, 100);
     }
 
     /** Патерн на свічці, яка ще формується. */
     forming(f) {
-      const i = this.c.length;
-      const cs = this.c.slice(-5).concat(f);
-      const p = patternsAt(cs, cs.length - 1, this.atrNow())[0];
-      if (!p) return null;
-      p.i = i; p.t = f.t; p.t0 = cs[cs.length - p.n].t;
-      p.place = this.placeOf(i, p.n, p.dir, f);
-      return p;
+      const cs = this.c.slice(-30).concat(f);
+      return this._best(cs, cs.length - 1, this.c.length, f);
     }
 
     /** 1 вгору, -1 вниз, 0 флет: за двома останніми верхами та низами. */
