@@ -14,7 +14,7 @@ let decimals = 0; // as many as the broker really sends
 let halfTrip = 0; // ms from the bot to this screen
 let lastTickAt = Infinity; // when the last tick arrived here
 let focused = null; // opening time of the candle under the pointer
-let chosenPrice; // the cell with the price of the chosen pair
+let chosenPrice = null; // the cell with the price of the chosen pair, when it is in the list
 
 connect();
 setInterval(() => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify({ ping: performance.now() })), 10_000);
@@ -73,6 +73,7 @@ function showPairs() {
   $('name').textContent = pair?.name ?? chosen ?? '…';
   $('payout').textContent = pair ? `Виплата ${pair.payout}%` : 'Пара зараз закрита';
 
+  chosenPrice = null;
   const query = $('search').value.trim().toLowerCase().replace('/', '');
   $('list').replaceChildren(...pairs
     .filter(p => `${p.symbol} ${p.name}`.toLowerCase().replace('/', '').includes(query))
@@ -121,8 +122,10 @@ function showTicks({ symbol, ticks, sentAt }) {
   const [t, price] = ticks.at(-1);
   $('price').textContent = format(price);
   $('tick').textContent = `Тік ${clock(t, withMs)} · затримка ${((sentAt - t + halfTrip) / 1000).toFixed(2).replace('.', ',')} с`;
-  chosenPrice.textContent = format(price);
-  chosenPrice.className = '';
+  if (chosenPrice) {
+    chosenPrice.textContent = format(price);
+    chosenPrice.className = '';
+  }
   draw();
 }
 

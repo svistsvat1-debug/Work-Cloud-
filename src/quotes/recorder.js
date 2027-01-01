@@ -15,7 +15,7 @@ const MAX_REQUESTS = 100; // per cycle; the rest is a reserve for repeated reque
 const MAX_CURRENT = 90; // pairs refreshed every minute, the best payouts first
 const BROKER_KEEPS_MS = 12 * HOUR; // raw ticks; older ones exist only in our record
 const BACKLOG_MS = 11 * HOUR; // how far back the record is completed after a start
-const KEEP_MS = 60 * DAY; // about 4 GB; the free plan stores 5 GB
+const KEEP_MS = 30 * DAY; // ticks: up to 3 GB even if all 182 pairs are open; the free plan stores 5 GB
 
 /** When to run next: just after a minute closes, as soon as its last ticks are certainly there. */
 export const nextCycle = now => (Math.floor((now - SETTLE_MS - 500) / MINUTE) + 1) * MINUTE + SETTLE_MS + 500;
@@ -103,6 +103,6 @@ export class Recorder {
   #clean() {
     if (this.#now() - this.#cleanedAt < DAY) return;
     this.#cleanedAt = this.#now();
-    this.#archive.forget(this.#feed.assets.keys(), this.#now() - KEEP_MS);
+    this.#archive.forgetTicks(this.#feed.assets.keys(), this.#now() - KEEP_MS);
   }
 }

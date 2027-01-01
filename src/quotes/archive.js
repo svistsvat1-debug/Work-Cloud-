@@ -43,9 +43,8 @@ export class Archive {
       .map(row => ({ t: row.t, changes: JSON.parse(row.changes) }));
   }
 
-  /** Deletes what is older than `before`. Pair by pair, because that way no other row has to be read. */
-  forget(symbols, before) {
+  /** Deletes ticks older than `before`, pair by pair, because that way no other row has to be read. Payouts stay for ever. */
+  forgetTicks(symbols, before) {
     for (const symbol of symbols) this.#sql.exec('DELETE FROM ticks WHERE symbol = ? AND start < ?', symbol, before);
-    this.#sql.exec('DELETE FROM payouts WHERE t < ?', before);
   }
 }

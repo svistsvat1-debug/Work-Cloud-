@@ -92,13 +92,13 @@ test('виплати: записуються лише зміни, закрита
   ]);
 });
 
-test('старе видаляється, решта лишається', () => {
+test('старі тіки видаляються, решта і всі виплати лишаються', () => {
   const archive = new Archive(storage());
   for (const start of [0, BLOCK_MS, 2 * BLOCK_MS]) {
     archive.saveBlock('EURUSD_otc', start, [[start + 5, 1.1]]);
     archive.savePayouts(start, { EURUSD_otc: 90 });
   }
-  archive.forget(['EURUSD_otc'], BLOCK_MS);
+  archive.forgetTicks(['EURUSD_otc'], BLOCK_MS);
   assert.deepEqual(archive.blocks('EURUSD_otc', 0), [BLOCK_MS, 2 * BLOCK_MS]);
-  assert.equal(archive.payouts(0, Infinity).length, 2);
+  assert.equal(archive.payouts(0, Infinity).length, 3);
 });
