@@ -78,8 +78,8 @@ export class Analyst {
 
   /**
    * The next strong moments: for every pair, when its chance reaches `minChance` if it does not return before.
-   * The payout of that time nobody knows.
-   * @returns {{ asset: object, at: number, chance: number, side: number }[]} in order of time
+   * The payout of that time nobody knows; `early` tells whether the present one is worth taking, see returns().
+   * @returns {{ asset: object, at: number, chance: number, side: number, early: boolean }[]} in order of time
    */
   plan({ minChance, hours = 96 }) {
     const now = Math.ceil(this.#now() / (30 * MINUTE)) * 30 * MINUTE;
@@ -90,7 +90,7 @@ export class Analyst {
         const option = this.#bestReturn(asset, at);
         if (!option) break;
         if (option.chance < minChance) continue;
-        found.push({ asset, at, chance: option.chance, side: option.side });
+        found.push({ asset, at, chance: option.chance, side: option.side, early: option.early });
         break;
       }
     }

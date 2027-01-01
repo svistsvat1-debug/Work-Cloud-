@@ -17,7 +17,7 @@ afterEach(() => mock.timers.reset());
 
 /** An OTC pair that has been walking on its own for 11.6 days, 10% above the real price, and returns at `returnsAt`. */
 function lateWalk(returnsAt) {
-  const broker = new FakeBroker({ pairs: PAIRS });
+  const broker = new FakeBroker({ pairs: { ...PAIRS } });
   broker.shift = (t, symbol) => (symbol === 'CHFJPY_otc' && t < returnsAt ? 0.1 : 0);
   const walks = { CHFJPY_otc: [WEDNESDAY - 11.6 * DAY, 1, 0, 0.002, WEDNESDAY - HOUR, 1.1] };
   return { broker, walks };
@@ -63,6 +63,22 @@ test('сильний сигнал приходить сам, поверненн�
   assert.deepEqual(bot.journal.open(), []);
   assert.equal(bot.journal.stats('return').wins, 1);
   assert.deepEqual(problems.filter(problem => !/повернення до ринкової|Урок за добу/.test(problem)), []);
+});
+
+test('низька виплата: бот чекає на кращу й каже про це в розкладі', async () => {
+  const late = lateWalk(Infinity);
+  late.broker.setPayout('CHFJPY_otc', 55);
+  const { telegram, cycle, run } = start(late);
+  await cycle();
+  telegram.write('/start');
+  await run(WEDNESDAY + 10 * MINUTE);
+  assert.ok(!telegram.texts.some(text => text.includes('🟢 <b>CHFJPY')), 'за 55% угода вигідна, але через пів години може бути значно вигідніша');
+  telegram.write('📅 Розклад');
+  await pass(500);
+  assert.match(telegram.last.text, /зараз ⬇️ CHFJPY OTC – 7\d%, виплата 55% – чекаю на кращу/);
+  late.broker.setPayout('CHFJPY_otc', 88);
+  await run(WEDNESDAY + 12 * MINUTE);
+  assert.match(telegram.texts.find(text => text.includes('🟢 <b>CHFJPY')) ?? '', /⬇️ ВНИЗ[^]+Виплата 88%/);
 });
 
 test('бот відповідає лише власнику: тому, хто перший натиснув Start', async () => {

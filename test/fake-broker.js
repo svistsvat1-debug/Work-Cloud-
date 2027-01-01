@@ -41,6 +41,14 @@ export class FakeBroker {
     return socket;
   };
 
+  /** The broker changes a payout and tells everybody who is connected. */
+  setPayout(symbol, payout) {
+    this.pairs[symbol] = payout;
+    for (const socket of this.sockets) socket.event('updateAssets', this.assetRows());
+  }
+
+  assetRows() { return Object.entries(this.pairs).map(([symbol, payout]) => assetRow(symbol, payout)); }
+
   /** All ticks with from <= time <= to that exist by now, as [UTC ms, price]. */
   ticks(from, to, symbol = this.symbols[0]) {
     const out = [];
@@ -97,7 +105,7 @@ class FakeSocket extends EventTarget {
     const [name, data] = JSON.parse(text.slice(2));
     if (name === 'auth') {
       this.event('successauth', { id: 1 });
-      this.event('updateAssets', Object.entries(this.#broker.pairs).map(([symbol, payout]) => assetRow(symbol, payout)));
+      this.event('updateAssets', this.#broker.assetRows());
     } else if (name === 'changeSymbol') {
       this.subscribed.add(data.asset);
     } else if (name === 'loadHistoryPeriod') {

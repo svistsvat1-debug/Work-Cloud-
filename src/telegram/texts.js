@@ -111,8 +111,12 @@ export function planText(plan, { zone, now, minChance, progress }) {
   if (!plan.length) return `${head}\n\nНайближчими днями таких немає. Можна знизити поріг у налаштуваннях.`;
   const days = new Map();
   for (const item of plan) days.set(date(item.at, zone), [...(days.get(date(item.at, zone)) ?? []), item]);
-  const body = [...days].map(([day, items]) => `<b>${day}</b>\n${items.slice(0, 12).map(({ asset, at, side, chance }) => `${at <= now + 30 * MINUTE ? 'зараз' : clock(at, zone)} ${arrow(side)} ${title(asset)} – ${percent(chance)}`).join('\n')}${items.length > 12 ? `\n… і ще ${items.length - 12}` : ''}`);
-  return `${head}\n\n${body.join('\n\n')}\n\nЯкщо пара повернеться до ринку раніше, її момент зникне. Сигнал прийде сам, коли час настане й виплата буде гідна: я чекаю на кращу, якщо зараз вона низька.`;
+  const line = ({ asset, at, side, chance, early }) => {
+    const due = at <= now + 30 * MINUTE;
+    return `${due ? 'зараз' : clock(at, zone)} ${arrow(side)} ${title(asset)} – ${percent(chance)}${due ? `, виплата ${asset.payout}%${early ? ' – чекаю на кращу' : ''}` : ''}`;
+  };
+  const body = [...days].map(([day, items]) => `<b>${day}</b>\n${items.slice(0, 12).map(line).join('\n')}${items.length > 12 ? `\n… і ще ${items.length - 12}` : ''}`);
+  return `${head}\n\n${body.join('\n\n')}\n\nЯкщо пара повернеться до ринку раніше, її момент зникне. Сигнал прийде сам, коли настане час. Якщо виплата тоді низька, я спершу почекаю на кращу.`;
 }
 
 export function statsText({ strong, technical, open, lessons, health, zone }) {
