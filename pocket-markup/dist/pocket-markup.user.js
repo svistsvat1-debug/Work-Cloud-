@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Авторазметка Pocket Option
 // @description  FVG, ордер-блоки, уровни, трендовый канал и свечные паттерны поверх графика
-// @version      1.1.1
+// @version      1.1.2
 // @match        *://pocketoption.com/*
 // @match        *://*.pocketoption.com/*
 // @match        *://po.trade/*
@@ -565,7 +565,7 @@ const module = undefined;
   if (window.__pocketMarkup) return;
 
   const { Engine, lineAt } = window.PMEngine || PMEngine;
-  const VERSION = '1.1.1';
+  const VERSION = '1.1.2';
 
   /* ---------- налаштування ---------- */
 
@@ -824,7 +824,7 @@ const module = undefined;
     const left = banner && feed ? Math.ceil(banner.t + banner.exp - now) : 0;
     // «входити зараз» показуємо лише перші секунди після дотику, далі лишається тільки лінія входу
     const fresh = left > 0 && now - banner.t < Math.min(30, Math.max(5, feed.P * 0.1));
-    const s = f ? `${plot.shift}|${plot.secondWidth}|${el.minVal}|${el.maxVal}|${el.bottomMarginPixels}|${left > 0}|${fresh}` : `off${note}`;
+    const s = f ? `${plot.shift}|${plot.secondWidth}|${el.minVal}|${el.maxVal}|${el.height}|${el.bottomMarginPixels}|${left > 0}|${fresh}` : `off${note}`;
     if (!dirty && s === sig) return;
     sig = s; dirty = false;
 
@@ -839,7 +839,7 @@ const module = undefined;
     const Y = (v) => el.getYFromValue(v);
     const tOf = (i) => (i < n ? c[i].t : f.open + (i - n) * P);
     const cw = Math.max(2, plot.pointsManager.candleWidth || P * plot.secondWidth * 0.7);
-    const floor = H - (el.bottomMarginPixels - 24); // нижче панель угоди
+    const floor = (el.height ? el.height + 20 : H) - (el.bottomMarginPixels - 24); // нижче панель угоди; el.height меншає, коли ввімкнено RSI чи інший індикатор знизу
     const R = W - 62; // справа шкала цін
     const view = { X, Y, tOf, cw, R, floor, P, n, f, nowX: X(f.open) + cw / 2 };
     const taken = reserved();
