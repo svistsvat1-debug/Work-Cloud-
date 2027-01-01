@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Engine, patternsAt } = require('../src/engine.js');
+const { Engine, patternsAt, lineAt } = require('../src/engine.js');
 
 const mk = (rows, t0 = 0, P = 60) => rows.map(([o, h, l, c], i) => ({ t: t0 + i * P, o, h, l, c, v: 10 }));
 
@@ -116,4 +116,53 @@ test('швидкість: тик обробляється швидше за 1 м
   for (let k = 0; k < 1000; k++) { e.tick(p, k); e.forming({ t: 1, o: p, h: p + 1, l: p - 1, c: p + 0.5, v: 3 }); }
   const ms = Number(process.hrtime.bigint() - t) / 1e6 / 1000;
   assert.ok(ms < 1, `${ms} мс`);
+});
+
+test('підтримка та опір: лише рівні, яких тіні торкнулись двічі або більше', () => {
+  let seen = 0;
+  for (let seed = 1; seed <= 30; seed++) {
+    const e = new Engine(), cs = market(120, seed);
+    cs.forEach((c) => e.push(c));
+    const price = cs[cs.length - 1].c, a = e.atrNow(), { support: s, resistance: r } = e.supportResistance(price);
+    for (const [z, k] of [[s, -1], [r, 1]]) {
+      if (!z) continue;
+      seen++;
+      assert.ok((z.p - price) * k > 0, 'рівень з правильного боку');
+      assert.ok(z.tips.length >= 2, 'мінімум два дотики');
+      for (const t of z.tips) assert.ok(t.p === (t.k > 0 ? cs[t.i].h : cs[t.i].l) && t.p >= z.lo - 1e-9 && t.p <= z.hi + 1e-9, 'кінчик тіні лежить у зоні');
+      assert.ok(z.tips.some((t) => Math.abs(t.p - z.lo) < 1e-9 || Math.abs(t.p - z.hi) < 1e-9), 'край зони рівно на кінчику тіні');
+      assert.ok(z.hi - z.lo <= 0.31 * a);
+    }
+  }
+  assert.ok(seen > 20);
+});
+
+test('канал: обидві межі точно на тінях, по 2+ дотики, і свічки за них не вилазять', () => {
+  let seen = 0;
+  for (let seed = 1; seed <= 30; seed++) {
+    const e = new Engine(), cs = market(120, seed);
+    cs.forEach((c) => e.push(c));
+    const ch = e.channel, n = cs.length, tol = 0.12 * e.atrNow() + 1e-9;
+    if (!ch) continue;
+    seen++;
+    assert.ok(ch.high || ch.low);
+    for (const [l, k] of [[ch.high, 1], [ch.low, -1]]) {
+      if (!l) { assert.equal(ch.dir, k > 0 ? 1 : -1, 'одна лінія: знизу в рості, зверху в падінні'); continue; }
+      const tip = (j) => (k > 0 ? cs[j].h : cs[j].l);
+      assert.ok(l.tips.length >= 2);
+      assert.equal(l.tips.filter((t) => Math.abs(lineAt(l, t.i) - tip(t.i)) < 1e-6).length >= 2, true, 'мінімум два дотики точно в точку');
+      for (const t of l.tips) assert.ok(Math.abs(lineAt(l, t.i) - tip(t.i)) <= tol);
+      for (let j = l.i; j < n - 2; j++) assert.ok((tip(j) - lineAt(l, j)) * k <= tol, 'свічка за межею');
+    }
+  }
+  assert.ok(seen > 15, `каналів: ${seen}`);
+});
+
+test('ціна на новому максимумі: опору зверху немає, нічого не вигадуємо', () => {
+  const e = new Engine(), cs = market(80, 3);
+  cs.forEach((c) => e.push(c));
+  const top = Math.max(...cs.map((c) => c.h));
+  const { support, resistance } = e.supportResistance(top + 1);
+  assert.equal(resistance, null);
+  assert.ok(!support || support.p < top + 1);
 });

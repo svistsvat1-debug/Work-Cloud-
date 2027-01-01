@@ -20,7 +20,7 @@
 
   const C = {
     up: '#2fd18b', down: '#ff5d6c', obUp: '#4da3ff', obDown: '#ff9f43',
-    level: '#f2cf63', channel: '#b79bff', marker: '#ffffff', muted: '#8fa0b8', bg: 'rgba(14,18,28,.92)',
+    level: '#ffe14d', channel: '#b79bff', marker: '#ffffff', muted: '#8fa0b8', bg: 'rgba(14,18,28,.92)',
   };
   const FONT = '600 10px -apple-system, "SF Pro Text", "Noto Sans", sans-serif';
   const FONT_P = '600 11px -apple-system, "SF Pro Text", "Noto Sans", sans-serif';
@@ -301,11 +301,12 @@
     g.font = FONT; g.textBaseline = 'middle';
     const entry = cfg.signals && left > 0 ? placeEntry(view, taken, fresh) : null;
     if (cfg.channel) drawChannel(view);
-    if (cfg.levels) drawLevels(view);
+    const levels = cfg.levels ? drawLevels(view) : [];
     const zones = drawZones(view);
     if (cfg.shapes) drawShapes(view, taken);
     if (cfg.patterns !== 'off') drawPattern(view, taken, entry);
     labelZones(view, entry ? zones.filter((q) => q.z !== banner.zone) : zones, taken);
+    labelLevels(view, levels, taken);
     if (cfg.structure) drawStructure(view, taken);
     if (entry) drawEntry(entry);
     g.restore();
@@ -371,38 +372,55 @@
 
   /* ---------- шари ---------- */
 
+  /* межа проходить точно через дотики (крапки), товста смуга лежить усередині каналу */
   function drawChannel(v) {
     const ch = eng.channel;
     if (!ch) return;
-    const i0 = ch.from, i1 = v.n + Math.ceil((v.R - v.nowX) / (v.P * chart.plot.secondWidth));
-    const x0 = v.X(v.tOf(i0)), x1 = v.X(v.tOf(i1));
-    const y = (l, i, off) => v.Y(lineAt(l, i) + (off || 0));
+    const i1 = v.n + Math.ceil((v.R - v.nowX) / (v.P * chart.plot.secondWidth)), x1 = v.X(v.tOf(i1));
     g.save();
     g.beginPath(); g.rect(0, 0, v.R, H); g.clip();
-    for (const [l, main] of [[ch.low, ch.dir > 0], [ch.high, ch.dir < 0]]) {
-      // межа каналу: не тонка лінія, а зона, де чекаємо реакцію
-      g.fillStyle = rgba(C.channel, main ? 0.2 : 0.12);
-      g.beginPath(); g.moveTo(x0, y(l, i0, ch.band)); g.lineTo(x1, y(l, i1, ch.band)); g.lineTo(x1, y(l, i1, -ch.band)); g.lineTo(x0, y(l, i0, -ch.band)); g.fill();
-      g.strokeStyle = rgba(C.channel, main ? 0.8 : 0.45); g.lineWidth = main ? 1.4 : 1;
-      g.beginPath(); g.moveTo(x0, y(l, i0)); g.lineTo(x1, y(l, i1)); g.stroke();
+    for (const [l, inside] of [[ch.high, -ch.band], [ch.low, ch.band]]) {
+      if (!l) continue;
+      const x0 = v.X(v.tOf(l.i)), a = lineAt(l, l.i), b = lineAt(l, i1);
+      g.fillStyle = rgba(C.channel, 0.2);
+      g.beginPath(); g.moveTo(x0, v.Y(a)); g.lineTo(x1, v.Y(b)); g.lineTo(x1, v.Y(b + inside)); g.lineTo(x0, v.Y(a + inside)); g.fill();
+      g.strokeStyle = rgba(C.channel, 0.95); g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(x0, v.Y(a)); g.lineTo(x1, v.Y(b)); g.stroke();
+      dots(v, l.tips, C.channel);
     }
     g.restore();
   }
 
-  /* найближчий рівень з кожного боку */
-  function nearLevels(v) {
-    const p = v.f.price, near = (up) => eng.levels.filter((l) => (l.p >= p) === up).sort((x, y) => Math.abs(x.p - p) - Math.abs(y.p - p))[0];
-    return [near(true), near(false)].filter(Boolean);
+  /* місця, де тінь торкнулась лінії чи рівня */
+  function dots(v, tips, col) {
+    g.fillStyle = col;
+    for (const t of tips) { g.beginPath(); g.arc(v.X(v.tOf(t.i)), v.Y(t.p), 2, 0, 7); g.fill(); }
   }
 
+  /* підтримка й опір: такі самі зони, як FVG та OB; що більше дотиків, то яскравіше */
   function drawLevels(v) {
-    for (const l of nearLevels(v)) {
-      const x0 = Math.max(0, v.X(l.t0)), y0 = v.Y(l.hi), y1 = v.Y(l.lo), ym = v.Y(l.p);
+    const { support, resistance } = eng.supportResistance(v.f.price), out = [];
+    for (const [l, name] of [[resistance, 'Сопротивление'], [support, 'Поддержка']]) {
+      if (!l) continue;
+      const x0 = Math.max(-10, v.X(l.t0)), m = v.Y(l.p), y0 = Math.min(v.Y(l.hi), m - 4), y1 = Math.max(v.Y(l.lo), m + 4);
       if (y1 < 0 || y0 > v.floor || x0 > v.R) continue;
-      const power = Math.min(1, (l.n - 1) / 4 + (l.vol > 1.3 ? 0.25 : 0));
-      g.fillStyle = rgba(C.level, 0.05 + 0.08 * power); g.fillRect(x0, y0, v.R - x0, Math.max(2, y1 - y0));
-      g.strokeStyle = rgba(C.level, 0.4 + 0.5 * power); g.lineWidth = 1 + 0.6 * power; g.setLineDash(l.n >= 3 ? [] : [6, 4]);
-      g.beginPath(); g.moveTo(x0, ym); g.lineTo(v.R, ym); g.stroke(); g.setLineDash([]);
+      const strong = l.n >= 3;
+      g.fillStyle = rgba(C.level, strong ? 0.2 : 0.11); g.fillRect(x0, y0, v.R - x0, y1 - y0);
+      g.strokeStyle = rgba(C.level, strong ? 0.85 : 0.5); g.lineWidth = 1;
+      g.strokeRect(x0, y0, v.R - x0, y1 - y0);
+      dots(v, l.tips, C.level);
+      out.push({ name, y0, y1, up: l === resistance });
+    }
+    return out;
+  }
+
+  function labelLevels(v, levels, taken) {
+    g.font = FONT;
+    for (const { name, y0, y1, up } of levels) {
+      const R = v.R - g.measureText(name).width - 12, mid = (y0 + y1) / 2 - 7.5, out = up ? y0 - 15 : y1 + 1, back = up ? y1 + 1 : y0 - 15;
+      // спершу всередині зони, інакше одразу над чи під нею
+      const ys = y1 - y0 >= 12 ? [mid, out, back] : [out, back];
+      label(name, C.level, ys.reduce((a, y, k) => a.concat([0, 40, 80, 130, 180].map((d) => [Math.max(4, R - d), y, k * 15 + d * 0.3])), []), taken, { bare: true });
     }
   }
 
@@ -621,7 +639,7 @@
       ${sw('on', 'Разметка')}
       ${sw('fvg', 'FVG')}
       ${sw('ob', 'Ордер-блоки')}
-      ${sw('levels', 'Уровни')}
+      ${sw('levels', 'Поддержка и сопротивление')}
       ${sw('channel', 'Трендовый канал')}
       ${sw('signals', 'Сигнал при касании зоны')}
       ${sw('shapes', 'Фигуры')}
@@ -629,7 +647,7 @@
       <h3>Свечные паттерны</h3>${seg('patterns', [['all', 'Все'], ['zone', 'От зон и уровней'], ['off', 'Нет']])}
       <h3>Время сделки</h3>${seg('exp', [[0, '1 свеча'], [60, '1 мин'], [180, '3 мин'], [300, '5 мин'], [600, '10 мин'], [900, '15 мин']])}
       <h3>Сигналы</h3>${seg('minPower', [[1, 'Все'], [2, 'Сильные'], [3, 'Самые сильные']])}
-      <div class="stat">${all ? `На этом графике удачных ${Math.round((st.win / all) * 100)}% (${st.win} из ${all}).` : 'На этом графике сигналов ещё не было.'} В ноль выходишь от 52,1%. На истории M5 было 45–51%: сигнал не гарантия.</div>
+      <div class="stat">${all ? `На этом графике удачных ${Math.round((st.win / all) * 100)}% (${st.win} из ${all}).` : 'На этом графике сигналов ещё не было.'} В ноль выходишь от 52,1%. На истории M5 все сигналы дали 46–49%: это не гарантия.</div>
     </div>`;
     const redo = () => { save(); dirty = true; if (feed && chart) { for (const s of eng.signals) if (!s.live) s.res = undefined; settle(chart.plot.pointsManager.points); } };
     root.querySelector('.bg').onclick = root.querySelector('.x').onclick = toggleSheet;

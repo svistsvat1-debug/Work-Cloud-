@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Авторазметка Pocket Option
 // @description  FVG, ордер-блоки, уровни, трендовый канал и свечные паттерны поверх графика
-// @version      1.1.2
+// @version      1.2.0
 // @match        *://pocketoption.com/*
 // @match        *://*.pocketoption.com/*
 // @match        *://po.trade/*
@@ -34,8 +34,9 @@ const module = undefined;
     fvgMin: 0.12, // мінімальний розмір FVG, частка ATR
     away: 0.5, // ціна має відійти від зони хоча б на стільки ATR, щоб повернення рахувалось
     impulse: 1.3, // імпульс, що ламає структуру, ATR
-    levelTol: 0.35, // ширина рівня, ATR
-    lookback: 150, // вікно для рівнів та об'єму
+    touch: 0.12, // наскільки близько кінчик тіні має бути до лінії чи рівня, щоб це був дотик, ATR
+    lookback: 150, // вікно для профілю об'єму
+    view: 60, // вікно для рівнів і каналу: стільки свічок видно на екрані телефона
   };
 
   const max = Math.max, min = Math.min, abs = Math.abs;
@@ -172,6 +173,7 @@ const module = undefined;
       this.atr = [];
       this.pivots = []; // {i,t,p,k:1 верх/-1 низ,tag}
       this.zones = []; // FVG та OB
+      this.tips = []; // {i,p,k}: кінчики тіней, за якими рахуємо дотики ліній та рівнів
       this.levels = [];
       this.breaks = []; // BOS / CHoCH
       this.patterns = [];
@@ -192,6 +194,7 @@ const module = undefined;
       if (i > 0) this._bar(c, i);
       this.c.push(c);
       this._atr(i);
+      this._tip(i);
       this._pivot(i);
       this._break(i);
       this._fvg(i);
@@ -260,9 +263,9 @@ const module = undefined;
       if (this.zones.some((q) => q !== z && q.kind !== z.kind && q.dir === z.dir && q.dead === null && over(q.bot, q.top))) why.push(z.kind === 'FVG' ? 'OB' : 'FVG');
       if (this.levels.some((l) => over(l.p, l.p))) why.push('уровень');
       const ch = this.channel;
-      if (ch && ch.dir === z.dir) {
-        const y = z.dir > 0 ? lineAt(ch.low, i) : lineAt(ch.high, i);
-        if (over(y, y)) why.push('канал');
+      if (ch && ch.dir !== -z.dir) {
+        const l = z.dir > 0 ? ch.low : ch.high, y = l && lineAt(l, i);
+        if (l && over(y, y)) why.push('канал');
       }
       return why;
     }
@@ -279,9 +282,24 @@ const module = undefined;
       if (isH) this._swing(k, c[k].h, 1);
       if (isL) this._swing(k, c[k].l, -1);
       if (isH || isL) {
-        this._levels(i);
         this._shapes(i);
       }
+    }
+
+    /* місцевий екстремум: вищий (нижчий) за дві свічки з кожного боку */
+    _tip(i) {
+      const k = i - 2, c = this.c;
+      if (k < 2) return;
+      let H = true, L = true;
+      for (let j = k - 2; j <= i; j++) {
+        if (j === k) continue;
+        if (c[j].h > c[k].h || (j < k && c[j].h === c[k].h)) H = false;
+        if (c[j].l < c[k].l || (j < k && c[j].l === c[k].l)) L = false;
+      }
+      if (H) this.tips.push({ i: k, p: c[k].h, k: 1 });
+      if (L) this.tips.push({ i: k, p: c[k].l, k: -1 });
+      if (this.tips.length > 500) this.tips.splice(0, 250);
+      this._levels(i);
       this._channel(i);
     }
 
@@ -349,21 +367,39 @@ const module = undefined;
     }
 
     /* рівні: кілька розворотів в одній ціні + скільки об'єму там пройшло */
+    /*
+     * Рівень: ціна, біля якої розвернулись щонайменше дві тіні. Край зони лежить рівно на кінчиках цих тіней.
+     * Рівень може один раз змінити бік (опір став підтримкою). Якщо ціна закріплювалась то вище, то нижче, це не рівень.
+     */
     _levels(i) {
-      const from = i - this.o.lookback, a = this.atr[i], tol = this.o.levelTol * a;
-      const ps = this.pivots.filter((p) => p.i >= from).sort((x, y) => x.p - y.p);
-      const groups = [];
-      for (const p of ps) {
-        const g = groups[groups.length - 1];
-        if (g && p.p - g.sum / g.n <= tol && p.p - g.lo <= 2 * tol) { g.n++; g.sum += p.p; g.hi = p.p; g.first = min(g.first, p.i); g.lastI = max(g.lastI, p.i); }
-        else groups.push({ n: 1, sum: p.p, lo: p.p, hi: p.p, first: p.i, lastI: p.i });
-      }
-      const prof = this._profile(max(0, from), i);
+      const from = max(0, i - this.o.view), a = this.atr[i], tol = this.o.touch * a;
+      const ps = this.tips.filter((p) => p.i >= from).sort((x, y) => x.p - y.p);
+      const prof = this._profile(max(0, i - this.o.lookback), i), all = [];
       this.poc = prof.poc;
-      this.levels = groups.filter((g) => g.n >= 2).map((g) => {
-        const p = g.sum / g.n, half = max(0.1 * a, (g.hi - g.lo) / 2);
-        return { p, lo: p - half, hi: p + half, n: g.n, first: g.first, t0: this.c[g.first].t, lastI: g.lastI, vol: prof.at(p, tol) };
-      });
+      for (let x = 0; x < ps.length; x++) {
+        const hit = [];
+        for (let y = x; y < ps.length && ps[y].p - ps[x].p <= 2 * tol; y++) hit.push(ps[y]);
+        if (hit.length < 2) continue;
+        const first = min(...hit.map((t) => t.i)), lastI = max(...hit.map((t) => t.i));
+        if (lastI - first < 5) continue;
+        let lo = hit[0].p, hi = hit[hit.length - 1].p, cross = 0, side = 0, run = 0;
+        for (let j = first; j <= i; j++) {
+          const x = this.c[j].c, now = x > hi + tol ? 1 : x < lo - tol ? -1 : 0;
+          if (!now || now === side) { run = 0; continue; }
+          // одна свічка за рівнем — ще не пробій, дві поспіль — ціна перейшла на інший бік
+          if (!side) side = now; else if (++run >= 2) { side = now; run = 0; cross++; }
+        }
+        if (cross > 1) continue;
+        // тонку зону розширюємо в бік тіл, край із дотиками лишається на місці
+        const thick = 0.3 * a - (hi - lo), lows = hit.filter((t) => t.k < 0).length * 2 >= hit.length;
+        if (thick > 0) { if (lows) hi += thick; else lo -= thick; }
+        const p = (lo + hi) / 2;
+        all.push({ p, lo, hi, n: hit.length, cross, first, t0: this.c[first].t, lastI, tips: hit, vol: prof.at(p, tol) });
+      }
+      // з рівнів, що накладаються, лишаємо той, де дотиків більше
+      all.sort((x, y) => y.n - y.cross - (x.n - x.cross) || y.lastI - x.lastI);
+      this.levels = [];
+      for (const l of all) if (!this.levels.some((q) => l.lo <= q.hi && q.lo <= l.hi)) this.levels.push(l);
     }
 
     /* профіль об'єму: об'єм свічки розкладаємо рівномірно по її діапазону */
@@ -390,34 +426,61 @@ const module = undefined;
       };
     }
 
-    /* канал: лінія через два свінги, яку ціна не ламала, + паралель з іншого боку */
-    _channel(i) {
-      const a = this.atr[i], dir = this.dir;
-      this.channel = null;
-      if (!dir || i < 20) return;
-      const kind = dir > 0 ? -1 : 1, from = i - 90;
-      const ps = this.pivots.filter((p) => p.k === kind && p.i >= from);
-      let best = null;
+    /* усі чесні лінії одного боку: через два кінчики тіней, і жодна свічка після першого дотику не вилазить за лінію */
+    _lines(i, kind, from) {
+      const a = this.atr[i], tol = this.o.touch * a, c = this.c, out = [];
+      const ps = this.tips.filter((p) => p.k === kind && p.i >= from);
       for (let x = 0; x < ps.length - 1; x++) for (let y = x + 1; y < ps.length; y++) {
-        const A = ps[x], B = ps[y];
-        const k = (B.p - A.p) / (B.i - A.i);
-        if (B.i - A.i < 6 || k * dir <= 0) continue;
-        let ok = true, touches = 0, far = 0;
-        for (let j = A.i; j <= i; j++) {
-          const q = A.p + k * (j - A.i), c = this.c[j];
-          const beyond = dir > 0 ? q - bot(c) : top(c) - q;
-          if (beyond > 0.35 * a) { ok = false; break; }
-          far = max(far, dir > 0 ? c.h - q : q - c.l);
+        const A = ps[x], B = ps[y], k = (B.p - A.p) / (B.i - A.i);
+        if (B.i - A.i < 6) continue;
+        let ok = true;
+        for (let j = A.i; j <= i && ok; j++) {
+          const q = A.p + k * (j - A.i), tipOut = kind > 0 ? c[j].h - q : q - c[j].l, closeOut = (c[j].c - q) * kind;
+          // на двох останніх свічках дозволяємо прокол тінню, якщо закриття всередині
+          if (tipOut > tol && (j < i - 1 || closeOut > 0)) ok = false;
         }
         if (!ok) continue;
-        for (const p of ps) if (p.i >= A.i && abs(A.p + k * (p.i - A.i) - p.p) <= 0.3 * a) touches++;
-        const score = touches * 14 + (i - A.i) - (i - B.i) * 0.5 - far / a;
-        if (far > 1.2 * a && (!best || score > best.score)) best = { score, k, A, far, touches };
+        const tips = ps.filter((p) => p.i >= A.i && abs(A.p + k * (p.i - A.i) - p.p) <= tol);
+        out.push({ k, i: A.i, p: A.p, n: tips.length, last: tips[tips.length - 1].i, tips, id: `${A.i}-${B.i}` });
       }
-      if (!best) return;
-      const base = { k: best.k, i: best.A.i, p: best.A.p };
-      const other = { k: best.k, i: best.A.i, p: best.A.p + dir * best.far };
-      this.channel = { dir, low: dir > 0 ? base : other, high: dir > 0 ? other : base, from: best.A.i, touches: best.touches, band: 0.28 * a };
+      return out;
+    }
+
+    /*
+     * Канал: верхня і нижня межі незалежно стоять на дотиках (2+ кожна) і йдуть майже паралельно.
+     * Якщо пари немає, лишається одна трендова лінія: знизу в рості, зверху в падінні. Другу межу не вигадуємо (null).
+     */
+    _channel(i) {
+      const a = this.atr[i], from = i - this.o.view, prev = this.channel;
+      this.channel = null;
+      if (i < 20) return;
+      const ups = this._lines(i, 1, from), lows = this._lines(i, -1, from);
+      let best = null;
+      for (const U of ups) for (const L of lows) {
+        const s = max(U.i, L.i), len = i - min(U.i, L.i), both = i - s;
+        if (both < 10 || both < 0.5 * len) continue;
+        const w0 = lineAt(U, s) - lineAt(L, s), w1 = lineAt(U, i) - lineAt(L, i), r = w1 / w0;
+        if (w0 < 1.2 * a || w1 < 1.2 * a || r < 0.7 || r > 1.45) continue;
+        if (U.k * L.k < 0 && abs(U.k - L.k) * both > a) continue; // межі йдуть у різні боки: це не тренд
+        // більше дотиків, вужче, рівніше, свіжіше
+        let score = 8 * (min(U.n, 5) + min(L.n, 5)) + 0.4 * min(both, 30) - 2.5 * (w0 + w1) / 2 / a - 14 * abs(Math.log(r)) - 0.4 * (i - U.last) - 0.4 * (i - L.last);
+        if (prev && prev.id === `${U.id}|${L.id}`) score += 6; // без потреби не перестрибуємо на інший канал
+        if (!best || score > best.score) best = { score, U, L, both };
+      }
+      if (best) {
+        const { U, L, both } = best, m = ((U.k + L.k) / 2) * both / a;
+        this.channel = { id: `${U.id}|${L.id}`, dir: m > 1 ? 1 : m < -1 ? -1 : 0, high: U, low: L, band: 0.28 * a };
+        return;
+      }
+      let one = null;
+      for (const [list, dir] of [[lows, 1], [ups, -1]]) for (const l of list) {
+        const gap = (this.c[i].c - lineAt(l, i)) * dir / a;
+        if (l.k * dir * (i - l.i) < 2 * a || l.last - l.i < 8 || gap > 5) continue;
+        let score = 8 * min(l.n, 5) + 0.3 * min(i - l.i, 40) - 2.5 * gap - 0.4 * (i - l.last) + (dir === this.dir ? 6 : 0);
+        if (prev && prev.id === l.id) score += 6;
+        if (!one || score > one.score) one = { score, l, dir };
+      }
+      if (one) this.channel = { id: one.l.id, dir: one.dir, high: one.dir < 0 ? one.l : null, low: one.dir > 0 ? one.l : null, band: 0.28 * a };
     }
 
     /* графічні фігури за свінгами */
@@ -478,8 +541,8 @@ const module = undefined;
       if (this.levels.some((l) => edgeIn(l.lo, l.hi))) res.push('уровень');
       const ch = this.channel;
       if (ch) {
-        const yl = lineAt(ch.low, i), yh = lineAt(ch.high, i);
-        if ((dir >= 0 && abs(lo - yl) <= ch.band + tol) || (dir <= 0 && abs(hi - yh) <= ch.band + tol)) res.push('канал');
+        const near = (l, x) => l && abs(x - lineAt(l, i)) <= ch.band + tol;
+        if ((dir >= 0 && near(ch.low, lo)) || (dir <= 0 && near(ch.high, hi))) res.push('канал');
       }
       return res.slice(0, 2).join('+');
     }
@@ -520,6 +583,16 @@ const module = undefined;
       if (h.tag === 'HH' && l.tag === 'HL') return 1;
       if (h.tag === 'LH' && l.tag === 'LL') return -1;
       return 0;
+    }
+
+    /** Найближчі підтримка (нижче ціни) та опір (вище): тільки рівні з 2+ дотиками. Трохи дальший, але сильніший рівень має перевагу. */
+    supportResistance(price) {
+      const a = this.atrNow() || 1;
+      const find = (k) => {
+        const cost = (l) => abs(l.p - price) / a - 0.5 * (l.n - 2);
+        return this.levels.filter((l) => (l.p - price) * k > 0).sort((x, y) => cost(x) - cost(y))[0] || null;
+      };
+      return { support: find(-1), resistance: find(1) };
     }
 
     /** Зони для показу: живі, найближчі до ціни. */
@@ -565,7 +638,7 @@ const module = undefined;
   if (window.__pocketMarkup) return;
 
   const { Engine, lineAt } = window.PMEngine || PMEngine;
-  const VERSION = '1.1.2';
+  const VERSION = '1.2.0';
 
   /* ---------- налаштування ---------- */
 
@@ -577,7 +650,7 @@ const module = undefined;
 
   const C = {
     up: '#2fd18b', down: '#ff5d6c', obUp: '#4da3ff', obDown: '#ff9f43',
-    level: '#f2cf63', channel: '#b79bff', marker: '#ffffff', muted: '#8fa0b8', bg: 'rgba(14,18,28,.92)',
+    level: '#ffe14d', channel: '#b79bff', marker: '#ffffff', muted: '#8fa0b8', bg: 'rgba(14,18,28,.92)',
   };
   const FONT = '600 10px -apple-system, "SF Pro Text", "Noto Sans", sans-serif';
   const FONT_P = '600 11px -apple-system, "SF Pro Text", "Noto Sans", sans-serif';
@@ -858,11 +931,12 @@ const module = undefined;
     g.font = FONT; g.textBaseline = 'middle';
     const entry = cfg.signals && left > 0 ? placeEntry(view, taken, fresh) : null;
     if (cfg.channel) drawChannel(view);
-    if (cfg.levels) drawLevels(view);
+    const levels = cfg.levels ? drawLevels(view) : [];
     const zones = drawZones(view);
     if (cfg.shapes) drawShapes(view, taken);
     if (cfg.patterns !== 'off') drawPattern(view, taken, entry);
     labelZones(view, entry ? zones.filter((q) => q.z !== banner.zone) : zones, taken);
+    labelLevels(view, levels, taken);
     if (cfg.structure) drawStructure(view, taken);
     if (entry) drawEntry(entry);
     g.restore();
@@ -928,38 +1002,55 @@ const module = undefined;
 
   /* ---------- шари ---------- */
 
+  /* межа проходить точно через дотики (крапки), товста смуга лежить усередині каналу */
   function drawChannel(v) {
     const ch = eng.channel;
     if (!ch) return;
-    const i0 = ch.from, i1 = v.n + Math.ceil((v.R - v.nowX) / (v.P * chart.plot.secondWidth));
-    const x0 = v.X(v.tOf(i0)), x1 = v.X(v.tOf(i1));
-    const y = (l, i, off) => v.Y(lineAt(l, i) + (off || 0));
+    const i1 = v.n + Math.ceil((v.R - v.nowX) / (v.P * chart.plot.secondWidth)), x1 = v.X(v.tOf(i1));
     g.save();
     g.beginPath(); g.rect(0, 0, v.R, H); g.clip();
-    for (const [l, main] of [[ch.low, ch.dir > 0], [ch.high, ch.dir < 0]]) {
-      // межа каналу: не тонка лінія, а зона, де чекаємо реакцію
-      g.fillStyle = rgba(C.channel, main ? 0.2 : 0.12);
-      g.beginPath(); g.moveTo(x0, y(l, i0, ch.band)); g.lineTo(x1, y(l, i1, ch.band)); g.lineTo(x1, y(l, i1, -ch.band)); g.lineTo(x0, y(l, i0, -ch.band)); g.fill();
-      g.strokeStyle = rgba(C.channel, main ? 0.8 : 0.45); g.lineWidth = main ? 1.4 : 1;
-      g.beginPath(); g.moveTo(x0, y(l, i0)); g.lineTo(x1, y(l, i1)); g.stroke();
+    for (const [l, inside] of [[ch.high, -ch.band], [ch.low, ch.band]]) {
+      if (!l) continue;
+      const x0 = v.X(v.tOf(l.i)), a = lineAt(l, l.i), b = lineAt(l, i1);
+      g.fillStyle = rgba(C.channel, 0.2);
+      g.beginPath(); g.moveTo(x0, v.Y(a)); g.lineTo(x1, v.Y(b)); g.lineTo(x1, v.Y(b + inside)); g.lineTo(x0, v.Y(a + inside)); g.fill();
+      g.strokeStyle = rgba(C.channel, 0.95); g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(x0, v.Y(a)); g.lineTo(x1, v.Y(b)); g.stroke();
+      dots(v, l.tips, C.channel);
     }
     g.restore();
   }
 
-  /* найближчий рівень з кожного боку */
-  function nearLevels(v) {
-    const p = v.f.price, near = (up) => eng.levels.filter((l) => (l.p >= p) === up).sort((x, y) => Math.abs(x.p - p) - Math.abs(y.p - p))[0];
-    return [near(true), near(false)].filter(Boolean);
+  /* місця, де тінь торкнулась лінії чи рівня */
+  function dots(v, tips, col) {
+    g.fillStyle = col;
+    for (const t of tips) { g.beginPath(); g.arc(v.X(v.tOf(t.i)), v.Y(t.p), 2, 0, 7); g.fill(); }
   }
 
+  /* підтримка й опір: такі самі зони, як FVG та OB; що більше дотиків, то яскравіше */
   function drawLevels(v) {
-    for (const l of nearLevels(v)) {
-      const x0 = Math.max(0, v.X(l.t0)), y0 = v.Y(l.hi), y1 = v.Y(l.lo), ym = v.Y(l.p);
+    const { support, resistance } = eng.supportResistance(v.f.price), out = [];
+    for (const [l, name] of [[resistance, 'Сопротивление'], [support, 'Поддержка']]) {
+      if (!l) continue;
+      const x0 = Math.max(-10, v.X(l.t0)), m = v.Y(l.p), y0 = Math.min(v.Y(l.hi), m - 4), y1 = Math.max(v.Y(l.lo), m + 4);
       if (y1 < 0 || y0 > v.floor || x0 > v.R) continue;
-      const power = Math.min(1, (l.n - 1) / 4 + (l.vol > 1.3 ? 0.25 : 0));
-      g.fillStyle = rgba(C.level, 0.05 + 0.08 * power); g.fillRect(x0, y0, v.R - x0, Math.max(2, y1 - y0));
-      g.strokeStyle = rgba(C.level, 0.4 + 0.5 * power); g.lineWidth = 1 + 0.6 * power; g.setLineDash(l.n >= 3 ? [] : [6, 4]);
-      g.beginPath(); g.moveTo(x0, ym); g.lineTo(v.R, ym); g.stroke(); g.setLineDash([]);
+      const strong = l.n >= 3;
+      g.fillStyle = rgba(C.level, strong ? 0.2 : 0.11); g.fillRect(x0, y0, v.R - x0, y1 - y0);
+      g.strokeStyle = rgba(C.level, strong ? 0.85 : 0.5); g.lineWidth = 1;
+      g.strokeRect(x0, y0, v.R - x0, y1 - y0);
+      dots(v, l.tips, C.level);
+      out.push({ name, y0, y1, up: l === resistance });
+    }
+    return out;
+  }
+
+  function labelLevels(v, levels, taken) {
+    g.font = FONT;
+    for (const { name, y0, y1, up } of levels) {
+      const R = v.R - g.measureText(name).width - 12, mid = (y0 + y1) / 2 - 7.5, out = up ? y0 - 15 : y1 + 1, back = up ? y1 + 1 : y0 - 15;
+      // спершу всередині зони, інакше одразу над чи під нею
+      const ys = y1 - y0 >= 12 ? [mid, out, back] : [out, back];
+      label(name, C.level, ys.reduce((a, y, k) => a.concat([0, 40, 80, 130, 180].map((d) => [Math.max(4, R - d), y, k * 15 + d * 0.3])), []), taken, { bare: true });
     }
   }
 
@@ -1178,7 +1269,7 @@ const module = undefined;
       ${sw('on', 'Разметка')}
       ${sw('fvg', 'FVG')}
       ${sw('ob', 'Ордер-блоки')}
-      ${sw('levels', 'Уровни')}
+      ${sw('levels', 'Поддержка и сопротивление')}
       ${sw('channel', 'Трендовый канал')}
       ${sw('signals', 'Сигнал при касании зоны')}
       ${sw('shapes', 'Фигуры')}
@@ -1186,7 +1277,7 @@ const module = undefined;
       <h3>Свечные паттерны</h3>${seg('patterns', [['all', 'Все'], ['zone', 'От зон и уровней'], ['off', 'Нет']])}
       <h3>Время сделки</h3>${seg('exp', [[0, '1 свеча'], [60, '1 мин'], [180, '3 мин'], [300, '5 мин'], [600, '10 мин'], [900, '15 мин']])}
       <h3>Сигналы</h3>${seg('minPower', [[1, 'Все'], [2, 'Сильные'], [3, 'Самые сильные']])}
-      <div class="stat">${all ? `На этом графике удачных ${Math.round((st.win / all) * 100)}% (${st.win} из ${all}).` : 'На этом графике сигналов ещё не было.'} В ноль выходишь от 52,1%. На истории M5 было 45–51%: сигнал не гарантия.</div>
+      <div class="stat">${all ? `На этом графике удачных ${Math.round((st.win / all) * 100)}% (${st.win} из ${all}).` : 'На этом графике сигналов ещё не было.'} В ноль выходишь от 52,1%. На истории M5 все сигналы дали 46–49%: это не гарантия.</div>
     </div>`;
     const redo = () => { save(); dirty = true; if (feed && chart) { for (const s of eng.signals) if (!s.live) s.res = undefined; settle(chart.plot.pointsManager.points); } };
     root.querySelector('.bg').onclick = root.querySelector('.x').onclick = toggleSheet;
