@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { TerminalClient } from '../src/po/client.js';
-import { buildCandles } from '../src/quotes/candles.js';
 import { QuoteFeed } from '../src/quotes/feed.js';
+import { SERVER_SHIFT_MS } from '../src/po/market.js';
 import { downloadCandles, findHistoryStart } from '../src/quotes/history.js';
-import { FakeBroker, assertSameTicks, during, pass, startClock } from './fake-broker.js';
+import { FakeBroker, START, assertSameTicks, during, pass, startClock } from './fake-broker.js';
 
 const SECOND = 1000, MINUTE = 60 * SECOND, HOUR = 60 * MINUTE;
 
-beforeEach(startClock);
+beforeEach(() => startClock());
 afterEach(() => mock.timers.reset());
 
 const connectClient = async (broker, options) => {
@@ -27,17 +27,20 @@ test('відповіді історії потрапляють до своїх �
   const client = await connectClient(broker);
   const now = Date.now();
   const answers = await during(Promise.all([5, 6, 7, 8].map(n => client.ticks('EURUSD_otc', now - n * MINUTE, 10 + n))));
-  answers.forEach((ticks, i) => assert.deepEqual(ticks, broker.ticks(now - (i + 5) * MINUTE - (15 + i) * SECOND, now - (i + 5) * MINUTE)));
+  answers.forEach((ticks, i) => assertSameTicks(ticks, broker.tickPage(now - (i + 5) * MINUTE, 15 + i)));
 });
 
-test('ліміт сервера (120 запитів за хвилину) не перевищується, усі відповіді приходять', async () => {
-  const broker = new FakeBroker();
-  const client = await connectClient(broker);
-  const answers = await during(Promise.all(Array.from({ length: 300 }, () => client.ticks('EURUSD_otc', Date.now(), 2))));
-  assert.equal(answers.filter(ticks => ticks.length).length, 300);
-  assert.equal(broker.requests.length, 300, 'жодного повторного запиту');
-  const times = broker.requests.map(([t]) => t);
-  assert.ok(times.every((t, i) => !times[i + 115] || times[i + 115] - t > MINUTE));
+test('ліміт сервера (120 запитів за хвилину) не перевищується, навіть якщо його годинник трохи інший', async () => {
+  for (const clockMs of [-200, 200]) {
+    const broker = new FakeBroker({ shiftMs: SERVER_SHIFT_MS + clockMs });
+    const client = await connectClient(broker);
+    await pass(MINUTE - Date.now() % MINUTE - 500); // the worst moment to begin: just before the turn of a minute
+    const startedAt = Date.now();
+    const answers = await during(Promise.all(Array.from({ length: 300 }, () => client.ticks('EURUSD_otc', Date.now() - MINUTE, 2))));
+    assert.equal(answers.filter(ticks => ticks.length).length, 300);
+    assert.equal(broker.requests.length, 300, 'жодного повторного запиту');
+    assert.ok(Date.now() - startedAt < 65 * SECOND, 'чекати довше, ніж треба, теж не можна');
+  }
 });
 
 test('втрачена відповідь запитується ще раз', async () => {
@@ -114,17 +117,13 @@ test('без потоку пара оновлюється запитами, св
   assert.equal(feed.candles('GBPUSD_otc', 60).closed.at(-1).t, minute - MINUTE);
 });
 
-test('останні свічки: історія брокера і наші свіжі з\'єднані без дірки та повторів, для різних періодів', async () => {
+test('довгий відрізок тіків: на стиках запитів нічого не губиться', async () => {
   const broker = new FakeBroker();
   const feed = await startFeed(broker);
-  for (const [seconds, count] of [[60, 90], [300, 20], [3600, 5], [5, 150]]) {
-    const { closed, forming } = await during(feed.recentCandles('EURUSD_otc', seconds, count));
-    const now = Date.now(), step = seconds * 1000;
-    const truth = buildCandles(broker.ticks(now - 8 * HOUR, now), step, { from: now - 8 * HOUR, until: now - 1500 - 200 });
-    assert.deepEqual(closed.map(c => [c.t, c.o, c.h, c.l, c.c]), truth.closed.slice(-count).map(c => [c.t, c.o, c.h, c.l, c.c]), `період ${seconds} с`);
-    assert.equal(forming.t, closed.at(-1).t + step);
+  for (const to of [START - MINUTE, START - MINUTE + 250]) { // the server cuts a page at whole seconds
+    const from = to - 3 * HOUR;
+    assertSameTicks(await during(feed.ticksBetween('EURUSD_otc', from, to)), broker.ticks(from, to - 1));
   }
-  await assert.rejects(feed.recentCandles('EURUSD_otc', 14_400), RangeError);
 });
 
 test('перемикання потоку: попередня пара більше не витрачає трафік', async () => {

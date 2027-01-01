@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { PacketDecoder, encodeEvent } from '../src/po/protocol.js';
 import { breakEvenWinRate, payoutFor, toMarketEvent, toServerSeconds, toUtcMs } from '../src/po/market.js';
-import { buildCandles, candleStart } from '../src/quotes/candles.js';
-import { decimalsOf, decodeTicks, encodeTicks } from '../src/quotes/codec.js';
+import { buildCandles, candleStart, mergeCandles } from '../src/quotes/candles.js';
+import { decimalsOf, decodeCandles, decodeTicks, encodeCandles, encodeTicks } from '../src/quotes/codec.js';
 import { TickSeries, findGaps } from '../src/quotes/ticks.js';
 import { assetRow } from './fake-broker.js';
 
@@ -64,6 +64,19 @@ for (const symbol of Object.keys(recorded.pairs)) {
     assert.ok(bytes.length / ticks.length < 3.2, `${bytes.length / ticks.length} байтів на тік`);
   });
 }
+
+test('довші свічки складаються з коротших без втрат, стискаються й читаються без змін', () => {
+  for (const symbol of Object.keys(recorded.pairs)) {
+    const ticks = seriesOf(symbol).between();
+    const candles = periodMs => buildCandles(ticks, periodMs, { from, until }).closed;
+    assert.deepEqual(mergeCandles(candles(5000), 60_000), candles(60_000));
+    assert.deepEqual(mergeCandles(candles(10_000), 120_000), candles(120_000));
+    const bytes = encodeCandles(candles(5000));
+    assert.deepEqual(decodeCandles(bytes), candles(5000));
+    assert.ok(bytes.length / candles(5000).length < 9, `${bytes.length / candles(5000).length} байтів на свічку`);
+  }
+  assert.deepEqual(decodeCandles(encodeCandles([])), []);
+});
 
 test('архів: порожній ряд, дуже малі ціни, обірвані дані', () => {
   assert.deepEqual(decodeTicks(encodeTicks([])), []);

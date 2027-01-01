@@ -26,8 +26,14 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; al
 section { background: var(--surface); border-radius: 12px; padding: 16px; }
 .title { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 #price { font-size: 44px; font-weight: 600; line-height: 1.2; margin-top: 4px; }
-#plot { position: relative; margin: 12px 0 8px; }
-#chart { display: block; width: 100%; height: 340px; border-radius: 6px; outline-offset: 4px; }
+#periods { display: grid; grid-template-columns: repeat(14, 1fr); gap: 4px; margin-top: 12px; }
+#periods button { min-height: 32px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
+#periods button:hover { background: var(--hover); }
+#periods button[aria-pressed="true"] { background: var(--hover); color: var(--text); font-weight: 600; }
+#plot { position: relative; margin: 8px 0; }
+#scroller { overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--axis) transparent; }
+#chart { position: sticky; left: 0; display: block; height: 340px; }
+#chart .axis { fill: var(--surface); }
 #chart text { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 #chart .grid { stroke: var(--grid); }
 #chart .now { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 6 4; }
@@ -41,6 +47,8 @@ section { background: var(--surface); border-radius: 12px; padding: 16px; }
 #tooltip span { color: var(--muted); }
 details { margin-top: 12px; }
 summary { cursor: pointer; }
+details .scroll { max-height: 360px; }
+#download { color: inherit; font-size: 14px; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
 th { color: var(--muted); font-weight: 400; text-align: right; padding: 6px 8px; }
 td { text-align: right; padding: 0 8px; border-top: 1px solid var(--grid); height: 32px; }
@@ -58,5 +66,7 @@ footer { margin-top: 16px; }
   body { padding: 12px; }
   main { grid-template-columns: minmax(0, 1fr); }
   #price { font-size: 36px; }
+  #periods { grid-template-columns: repeat(7, 1fr); }
+  #periods button { min-height: 36px; }
   #chart { height: 280px; }
 }

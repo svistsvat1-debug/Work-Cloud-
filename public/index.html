@@ -21,17 +21,23 @@
       </div>
       <p id="price">…</p>
       <p id="tick">Чекаю на перший тік</p>
+      <div id="periods" role="group" aria-label="Таймфрейм"></div>
       <div id="plot">
-        <svg id="chart" tabindex="0" role="img" aria-label="Хвилинні свічки обраної пари"></svg>
+        <div id="scroller">
+          <div id="track"><svg id="chart" tabindex="0" role="img" aria-label="Свічки обраної пари"></svg></div>
+        </div>
         <div id="tooltip" hidden></div>
       </div>
-      <p class="note">Хвилинні свічки. Порожня – ціна виросла, зафарбована – впала.</p>
+      <p class="note"><span id="depth"></span>Порожня свічка – ціна виросла, зафарбована – впала.</p>
       <details>
         <summary>Останні свічки числами</summary>
-        <table id="candles">
-          <thead><tr><th>Час</th><th>Відкриття</th><th>Найвища</th><th>Найнижча</th><th>Закриття</th></tr></thead>
-          <tbody></tbody>
-        </table>
+        <div class="scroll">
+          <table id="candles">
+            <thead><tr><th>Час</th><th>Відкриття</th><th>Найвища</th><th>Найнижча</th><th>Закриття</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <a id="download" download>Завантажити всі свічки (CSV)</a>
       </details>
     </section>
     <section id="pairs" aria-label="Усі відкриті пари">

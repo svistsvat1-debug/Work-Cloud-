@@ -2,29 +2,34 @@
 
 import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { openNodeSocket } from '../src/po/sockets.js';
+import { Archive } from '../src/quotes/archive.js';
+import { depthOf } from '../src/quotes/book.js';
 import { candleStart } from '../src/quotes/candles.js';
 import { QuoteFeed } from '../src/quotes/feed.js';
 import { PERIODS, downloadCandles, findHistoryStart } from '../src/quotes/history.js';
+import { Recorder } from '../src/quotes/recorder.js';
 import { TickSeries } from '../src/quotes/ticks.js';
+import { openStorage } from './sqlite.js';
 
-const HOUR = 3_600_000;
 const HELP = `Завантажує історію котировок у папку data/ (файли CSV, час UTC).
 
+  npm run history -- EURUSD_otc last            останні 1000 свічок на кожному таймфреймі, свіжі до цієї секунди
   npm run history -- EURUSD_otc                 хвилинні свічки за всю історію пари
   npm run history -- EURUSD_otc h1              годинні свічки за всю історію
   npm run history -- EURUSD_otc m1 2026-10-01   хвилинні свічки з жовтня 2026
-  npm run history -- EURUSD_otc ticks           усі тіки за останні 12 годин (давніших брокер не має)
+  npm run history -- EURUSD_otc ticks           усі тіки, які ще має брокер (щонайбільше за добу)
 
 Періоди: ${Object.keys(PERIODS).join(', ')}.
 Брокер віддає близько 17 000 свічок за хвилину: рік хвилинних свічок однієї пари ≈ 30 хв, рік годинних ≈ 30 с.`;
 
 const [symbol, period = 'm1', since] = process.argv.slice(2);
-if (!symbol || (period !== 'ticks' && !PERIODS[period]) || (since && Number.isNaN(Date.parse(since)))) {
+if (!symbol || (!['last', 'ticks'].includes(period) && !PERIODS[period]) || (since && Number.isNaN(Date.parse(since)))) {
   console.log(HELP);
   process.exit(symbol ? 1 : 0);
 }
 
 const day = t => new Date(t).toISOString().slice(0, 10);
+const second = t => `${new Date(t).toISOString().slice(0, 19)}Z`;
 const directory = `data/${symbol.replace(/[^\w.-]/g, '')}/${period}`; // "#AAPL" becomes "AAPL"
 
 const feed = new QuoteFeed({ openSocket: openNodeSocket, log: text => console.log(`  ${text}`) });
@@ -35,12 +40,24 @@ if (!feed.assets.has(symbol)) {
   process.exit(1);
 }
 await mkdir(directory, { recursive: true });
-if (period === 'ticks') await saveTicks(); else await saveCandles(PERIODS[period]);
+if (period === 'last') await saveLast(); else if (period === 'ticks') await saveTicks(); else await saveCandles(PERIODS[period]);
 process.exit(0);
+
+/** The very candles that the bot analyses, closed ones only. */
+async function saveLast() {
+  const recorder = new Recorder({ feed, archive: new Archive(openStorage()) });
+  await feed.watch([symbol]); // live, and on a connection of its own, so that everything fits into the limit of one minute
+  for (const [name, periodS] of Object.entries(PERIODS)) {
+    const { closed } = await persistently(() => recorder.candles(symbol, periodS, depthOf(periodS)));
+    const path = `${directory}/${name}.csv`;
+    await writeWhole(path, `time,open,high,low,close\n${closed.map(c => `${second(c.t)},${c.o},${c.h},${c.l},${c.c}\n`).join('')}`);
+    console.log(`${path}: ${closed.length} свічок, остання відкрилася ${second(closed.at(-1).t)}`);
+  }
+}
 
 async function saveTicks() {
   const now = Date.now();
-  const fresh = await feed.ticksBetween(symbol, now - 12 * HOUR, now);
+  const fresh = await feed.ticksBetween(symbol, feed.historyFrom, now);
   for (const [name, ticks] of Map.groupBy(fresh, ([t]) => day(t))) {
     const path = `${directory}/${name}.csv`;
     const series = new TickSeries();
@@ -52,7 +69,7 @@ async function saveTicks() {
 
 async function saveCandles(periodS) {
   const step = periodS * 1000;
-  const start = await findHistoryStart(await feed.historyClient(), symbol);
+  const start = await findHistoryStart(await feed.client(), symbol);
   if (start === null) return console.log(`Брокер не має історії ${symbol}.`);
   // The newest candle is still moving, and the history of finished ones settles within minutes.
   const end = candleStart(Date.now() - 10 * 60_000, step);
@@ -65,8 +82,8 @@ async function saveCandles(periodS) {
     const next = saved.length ? Date.parse(saved.at(-1)[0]) + step : Math.max(from, start);
     const until = Math.min(to, end);
     if (next >= until) continue;
-    const candles = await persistently(async () => downloadCandles(await feed.historyClient(), symbol, periodS, next, until));
-    const rows = candles.map(c => `${new Date(c.t).toISOString().slice(0, 19)}Z,${c.o},${c.h},${c.l},${c.c},${c.changes}\n`).join('');
+    const candles = await persistently(async () => downloadCandles(await feed.client(), symbol, periodS, next, until));
+    const rows = candles.map(c => `${second(c.t)},${c.o},${c.h},${c.l},${c.c},${c.changes}\n`).join('');
     if (saved.length) await appendFile(path, rows); else await writeWhole(path, `time,open,high,low,close,changes\n${rows}`);
     const expected = (candleStart(until - 1, step) - candleStart(next - 1, step)) / step;
     console.log(`${path}: +${candles.length} свічок (${(100 * candles.length / expected).toFixed(1)}% можливих)`);

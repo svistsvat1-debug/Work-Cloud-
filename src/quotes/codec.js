@@ -1,5 +1,5 @@
-// Compact lossless storage for raw ticks: about 3 bytes per tick instead of about 60 in the server's JSON.
-// Times and prices are stored as differences from the previous tick, as variable-length integers.
+// Compact lossless storage: about 3 bytes per tick instead of about 60 in the server's JSON, and 5-9 bytes per candle.
+// Times and prices are stored as differences from the previous ones, as variable-length integers.
 
 const VERSION = 1;
 
@@ -35,6 +35,44 @@ export function decodeTicks(bytes) {
   return ticks;
 }
 
+/** @param {{ t: number, o: number, h: number, l: number, c: number }[]} candles ordered @returns {Uint8Array} */
+export function encodeCandles(candles) {
+  const decimals = candles.reduce((max, { o, h, l, c }) => Math.max(max, decimalsOf(o), decimalsOf(h), decimalsOf(l), decimalsOf(c)), 0);
+  const units = price => Math.round(price * 10 ** decimals);
+  const bytes = [VERSION, decimals];
+  writeVarint(bytes, candles.length);
+  let prevTime = 0, prevClose = 0;
+  for (const candle of candles) {
+    const open = units(candle.o), close = units(candle.c);
+    writeVarint(bytes, (candle.t - prevTime) / 1000);
+    writeVarint(bytes, zigzag(open - prevClose));
+    writeVarint(bytes, zigzag(close - open));
+    writeVarint(bytes, zigzag(units(candle.h) - Math.max(open, close)));
+    writeVarint(bytes, zigzag(Math.min(open, close) - units(candle.l)));
+    prevTime = candle.t;
+    prevClose = close;
+  }
+  return Uint8Array.from(bytes);
+}
+
+/** @param {Uint8Array} bytes */
+export function decodeCandles(bytes) {
+  if (bytes[0] !== VERSION) throw new Error(`Невідома версія архіву свічок: ${bytes[0]}`);
+  const scale = 10 ** bytes[1];
+  const reader = { bytes, i: 2 };
+  const candles = [];
+  let t = 0, close = 0;
+  for (let left = readVarint(reader); left > 0; left--) {
+    t += readVarint(reader) * 1000;
+    const open = close + unzigzag(readVarint(reader));
+    close = open + unzigzag(readVarint(reader));
+    const high = Math.max(open, close) + unzigzag(readVarint(reader));
+    const low = Math.min(open, close) - unzigzag(readVarint(reader));
+    candles.push({ t, o: open / scale, h: high / scale, l: low / scale, c: close / scale });
+  }
+  return candles;
+}
+
 /** Digits after the point, also for tiny prices that print as 1.2e-7. */
 export function decimalsOf(price) {
   const [mantissa, exponent = '0'] = String(price).split('e');
@@ -57,7 +95,7 @@ function readVarint(reader) {
   let n = 0, factor = 1;
   for (;;) {
     const byte = reader.bytes[reader.i++];
-    if (byte === undefined) throw new Error('Архів тіків обірваний');
+    if (byte === undefined) throw new Error('Архів обірваний');
     n += (byte % 128) * factor;
     if (byte < 128) return n;
     factor *= 128;

@@ -8,9 +8,9 @@
     "node": ">=22.19"
   },
   "scripts": {
-    "test": "node --test \"test/*.test.js\"",
-    "check": "node cli/check.js",
-    "history": "node cli/history.js",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\"",
+    "check": "node --disable-warning=ExperimentalWarning cli/check.js",
+    "history": "node --disable-warning=ExperimentalWarning cli/history.js",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy"
   },

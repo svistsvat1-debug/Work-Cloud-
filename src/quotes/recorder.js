@@ -1,28 +1,29 @@
 // The minute cycle: keeps the pairs worth trading current and the whole market on record,
-// within the limits of the broker (120 requests a minute) and of Cloudflare's free plan.
+// within the limits of the broker (120 requests a minute per connection) and of Cloudflare's free plan.
 
 import { BLOCK_MS } from './archive.js';
+import { CandleBook } from './book.js';
 import { SETTLE_MS } from './feed.js';
 
 const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
+const DAY = 24 * 60 * MINUTE;
 
 /** Pairs paying less are only recorded: at 70% a signal has to win 58.8% of the time just to break even. */
 export const GOOD_PAYOUT = 70;
 
-const MAX_REQUESTS = 100; // per cycle; the rest is a reserve for repeated requests and for the page
-const MAX_CURRENT = 90; // pairs refreshed every minute, the best payouts first
-const BROKER_KEEPS_MS = 12 * HOUR; // raw ticks; older ones exist only in our record
-const BACKLOG_MS = 11 * HOUR; // how far back the record is completed after a start
+const MAX_CURRENT = 90; // pairs refreshed every minute, the best payouts first; the rest of the limit is for the page
+const MAX_BACKGROUND = 100; // requests a minute for the record, on a connection that lives only as long as they last
+const FIRST_CANDLES = 300; // after the very first start every pair gets that many on all periods before anything deeper
+const BACKLOG_MS = DAY; // how far back the record is completed after a start, as far as the broker still has the ticks
 const KEEP_MS = 30 * DAY; // ticks: up to 3 GB even if all 182 pairs are open; the free plan stores 5 GB
 
 /** When to run next: just after a minute closes, as soon as its last ticks are certainly there. */
-export const nextCycle = now => (Math.floor((now - SETTLE_MS - 500) / MINUTE) + 1) * MINUTE + SETTLE_MS + 500;
+const START_MS = SETTLE_MS + 100;
+export const nextCycle = now => (Math.floor((now - START_MS) / MINUTE) + 1) * MINUTE + START_MS;
 
 export class Recorder {
-  #feed; #archive; #now; #log;
-  #saved = new Map(); // symbol -> starts of the blocks on record, for the last hours
+  #feed; #archive; #book; #now; #log;
+  #saved = new Map(); // symbol -> see #savedBlocks()
   #payouts = new Map(); // symbol -> last recorded payout
   #cleanedAt = 0;
 
@@ -31,18 +32,36 @@ export class Recorder {
     this.#archive = archive;
     this.#now = now;
     this.#log = log;
+    this.#book = new CandleBook({ feed, archive, recorder: this, now, log });
   }
 
-  /** One minute of work. Whatever fails is simply done in one of the next cycles. */
-  async cycle() {
+  /** The urgent part of a minute: brings every pair worth trading up to this second. */
+  async update() {
     await this.#feed.start();
-    const active = this.#feed.active();
-    const current = active.filter(asset => asset.payout >= GOOD_PAYOUT).slice(0, MAX_CURRENT).map(asset => asset.symbol);
+    const current = this.#feed.active().filter(asset => asset.payout >= GOOD_PAYOUT).slice(0, MAX_CURRENT).map(asset => asset.symbol);
     const failed = await this.#feed.refreshAll(current);
     if (failed.length) this.#log(`Не оновилися: ${failed.join(', ')}`);
-    await this.#saveBlocks(active.map(asset => asset.symbol), MAX_REQUESTS - current.length);
+    // The broker's ticks seem to start anew once a day. Then the last ones of the old day can only be caught live.
+    const nextDayIn = this.#feed.historyFrom + DAY - this.#now();
+    await this.#feed.watch(nextDayIn > 0 && nextDayIn < MINUTE ? current : [], 'recorder');
+  }
+
+  /** The rest of the minute: stores what is finished, downloads what is missing. What fails is done in one of the next minutes. */
+  async record() {
+    const symbols = this.#feed.active().map(asset => asset.symbol);
+    let left = MAX_BACKGROUND;
+    try {
+      left -= await this.#book.load(symbols, left, FIRST_CANDLES);
+      left -= await this.#saveBlocks(symbols, left);
+      left -= await this.#book.load(symbols, left);
+    } finally {
+      this.#feed.endBulk(); // the next one starts with a full quota and never has to wait for it
+    }
     this.#clean();
   }
+
+  /** The last candles of a pair: { closed, forming, until }. See CandleBook.last(). */
+  candles(symbol, periodS, count) { return this.#book.last(symbol, periodS, count); }
 
   /** Records what has changed since the last list of payouts. */
   savePayouts(assets) {
@@ -57,43 +76,66 @@ export class Recorder {
   }
 
   /**
-   * All ticks with from <= time < to, from the record and, where it has none yet, from the feed.
-   * A time nobody has any more is a RangeError: a hole must never look like a quiet market.
+   * All ticks with from <= time < to: from memory, from the record and, where it has none yet, from the broker.
+   * A time nobody has any more is a RangeError.
    */
   async ticks(symbol, from, to) {
     const first = Math.floor(from / BLOCK_MS) * BLOCK_MS;
-    const saved = new Set(this.#archive.blocks(symbol, first));
+    const saved = first >= this.#now() - DAY ? this.#savedBlocks(symbol) : new Set(this.#archive.blocks(symbol, first));
     const parts = [];
     for (let start = first; start < to; start += BLOCK_MS) {
       const range = [symbol, Math.max(from, start), Math.min(to, start + BLOCK_MS)];
-      if (saved.has(start)) parts.push(this.#archive.ticks(...range));
-      else if (start > this.#now() - BROKER_KEEPS_MS) parts.push(this.#feed.ticksBetween(...range));
-      else throw new RangeError(`${symbol}: немає запису за пів години від ${new Date(start).toISOString()}`);
+      const stored = saved.has(start) && !this.#feed.covers(...range);
+      parts.push(stored ? this.#archive.ticks(...range) : this.#feed.ticksBetween(...range));
     }
     return (await Promise.all(parts)).flat();
   }
 
-  /** Saves every finished half-hour that is not on record. Blocks in memory cost nothing, the others one request each. */
-  async #saveBlocks(symbols, maxRequests) {
-    const end = Math.floor((this.#now() - SETTLE_MS) / BLOCK_MS) * BLOCK_MS;
-    const missing = symbols.flatMap(symbol => {
-      const saved = this.#savedBlocks(symbol, end - BACKLOG_MS);
-      const starts = [];
-      for (let start = end - BACKLOG_MS; start < end; start += BLOCK_MS) if (!saved.has(start)) starts.push({ symbol, start });
-      return starts;
-    });
-    missing.sort((a, b) => a.start - b.start); // the oldest are the first that the broker will forget
-    const inMemory = ({ symbol, start }) => this.#feed.covers(symbol, start, start + BLOCK_MS);
-    const chosen = [...missing.filter(inMemory), ...missing.filter(block => !inMemory(block)).slice(0, maxRequests)];
-    const results = await Promise.allSettled(chosen.map(async ({ symbol, start }) => {
-      this.#archive.saveBlock(symbol, start, await this.#feed.ticksBetween(symbol, start, start + BLOCK_MS));
-      this.#saved.get(symbol).add(start);
-    }));
-    const error = results.find(result => result.status === 'rejected')?.reason;
-    if (error) this.#log(`Частину архіву відкладено: ${error.message}`);
+  /** Since when the record has every half-hour up to the one with the moment `t`, within the last day. */
+  unbrokenSince(symbol, t) {
+    const saved = this.#savedBlocks(symbol);
+    let since = Math.floor(t / BLOCK_MS) * BLOCK_MS;
+    while (saved.has(since - BLOCK_MS)) since -= BLOCK_MS;
+    return since;
   }
 
-  #savedBlocks(symbol, since) {
+  /**
+   * Saves every finished half-hour that is not on record. Blocks in memory cost nothing, the others one request each.
+   * Returns how many requests it took.
+   */
+  async #saveBlocks(symbols, maxRequests) {
+    const end = Math.floor((this.#now() - MINUTE) / BLOCK_MS) * BLOCK_MS; // a minute later nothing can be late any more
+    const saved = new Map(symbols.map(symbol => [symbol, this.#savedBlocks(symbol)]));
+    const asked = [];
+    for (let start = end - BLOCK_MS; start >= end - BACKLOG_MS; start -= BLOCK_MS) { // the freshest are needed first
+      for (const symbol of symbols) {
+        if (saved.get(symbol).has(start)) continue;
+        if (this.#feed.covers(symbol, start, start + BLOCK_MS)) {
+          this.#saveBlock(symbol, start, await this.#feed.ticksBetween(symbol, start, start + BLOCK_MS));
+        } else if (start >= this.#feed.historyFrom && asked.length < maxRequests) {
+          asked.push({ symbol, start });
+        }
+      }
+    }
+    if (!asked.length) return 0;
+    const answers = await Promise.allSettled(asked.map(({ symbol, start }) => this.#feed.ticksBetween(symbol, start, start + BLOCK_MS, { bulk: true })));
+    await this.#feed.checkHistory(); // had the broker forgotten something meanwhile, a full block would have looked empty
+    asked.forEach(({ symbol, start }, i) => {
+      if (answers[i].status === 'fulfilled' && start >= this.#feed.historyFrom) this.#saveBlock(symbol, start, answers[i].value);
+    });
+    const error = answers.find(answer => answer.status === 'rejected')?.reason;
+    if (error) this.#log(`Частину архіву відкладено: ${error.message}`);
+    return asked.length;
+  }
+
+  #saveBlock(symbol, start, ticks) {
+    this.#archive.saveBlock(symbol, start, ticks);
+    this.#savedBlocks(symbol).add(start);
+  }
+
+  /** Starts of the blocks on record, for the last day. */
+  #savedBlocks(symbol) {
+    const since = this.#now() - DAY - BLOCK_MS;
     let saved = this.#saved.get(symbol);
     if (!saved) this.#saved.set(symbol, saved = new Set(this.#archive.blocks(symbol, since)));
     for (const start of saved) if (start < since) saved.delete(start);

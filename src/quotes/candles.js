@@ -1,4 +1,4 @@
-// Candles built from our own ticks. The server publishes ready ones 2-6 minutes late, so the recent candles must be ours.
+// Candles built from ticks, and longer candles put together from shorter ones.
 
 import { SERVER_SHIFT_MS } from '../po/market.js';
 
@@ -23,9 +23,8 @@ export function buildCandles(ticks, periodMs, { from, until }) {
       if (price > candle.h) candle.h = price;
       if (price < candle.l) candle.l = price;
       candle.c = price;
-      candle.ticks++;
     } else {
-      all.push(candle = { t: start, o: price, h: price, l: price, c: price, ticks: 1 });
+      all.push(candle = { t: start, o: price, h: price, l: price, c: price });
     }
   }
   const newest = all.at(-1);
@@ -33,4 +32,21 @@ export function buildCandles(ticks, periodMs, { from, until }) {
     closed: all.filter(c => c.t >= from && c.t + periodMs <= until),
     forming: newest && newest.t + periodMs > until ? newest : null,
   };
+}
+
+/** Puts ordered candles of a shorter period together into longer ones: exactly what the broker shows, for every period. */
+export function mergeCandles(candles, periodMs) {
+  const merged = [];
+  let current;
+  for (const { t, o, h, l, c } of candles) {
+    const start = candleStart(t, periodMs);
+    if (current?.t === start) {
+      if (h > current.h) current.h = h;
+      if (l < current.l) current.l = l;
+      current.c = c;
+    } else {
+      merged.push(current = { t: start, o, h, l, c });
+    }
+  }
+  return merged;
 }

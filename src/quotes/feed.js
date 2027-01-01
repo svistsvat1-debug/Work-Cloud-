@@ -6,32 +6,39 @@
 
 import { Link } from '../po/link.js';
 import { MAX_TICKS_SPAN_S } from '../po/client.js';
-import { buildCandles, candleStart } from './candles.js';
-import { TickSeries } from './ticks.js';
+import { buildCandles } from './candles.js';
+import { MAX_STEP_MS, TickSeries } from './ticks.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 
-/** The very last ticks can reach the history a moment later than the stream, so they are asked for once more. */
-export const SETTLE_MS = 1500;
+/** The history holds every tick a moment after it was made. This is a safe allowance for that moment. */
+export const SETTLE_MS = 500;
+/** Every refresh asks for this much of the known past once more, should a tick ever come later than that. */
+const OVERLAP_MS = MINUTE;
 
-/** The broker's ready candles are final only some minutes after they close. */
-const CANDLES_SETTLE_MS = 10 * MINUTE;
+const WITNESSES = 2; // pairs that are asked whether the server is all right: a single one could be having a break
 
 export class QuoteFeed {
   /** symbol -> { symbol, name, type, otc, active, payout, expiries... }, as the broker sent it last. */
   assets = new Map();
   assetsAt = 0;
+  /** The broker still has every raw tick since this moment. See checkHistory(). */
+  historyFrom = -Infinity;
 
   #now; #keepMs; #log; #onTicks; #onAssets; #clientOptions;
   #history; // requests and payouts
   #stream = null; // live ticks; the server cannot unsubscribe, so it has a connection of its own
+  #bulk = null; // long downloads, opened when there is something to download
+  #wishes = new Map(); // who -> the pairs they want live
   #watched = new Set();
   #pairs = new Map();
   #streamEpoch = 0; // grows each time the stream breaks
   #lags = [];
-  #oldFrames = 0;
-  #assetsArrived;
+  #oldFrames = 0; // frames of the connections that we have closed
+  #assets = signal();
+  #ready = signal();
 
   /**
    * @param {object} options
@@ -48,24 +55,41 @@ export class QuoteFeed {
     this.#onAssets = onAssets;
     this.#clientOptions = { openSocket, now, on: { market: (event, receivedAt) => this.#receive(event, receivedAt) } };
     this.#history = new Link({ client: this.#clientOptions, log });
-    const arrived = new Promise(resolve => { this.#assetsArrived = resolve; });
-    this.ready = () => arrived;
   }
 
-  /** Connects, waits for the list of pairs and makes sure that times mean what we think they mean. */
+  /** Connects, waits for the list of pairs and makes sure that the quotes can be trusted. */
   async start() {
     await this.#history.client();
-    await within(10_000, this.ready(), 'сервер не надіслав список пар');
-    await this.verifyClock();
+    await within(10_000, this.#assets.promise, 'сервер не надіслав список пар');
+    await Promise.all([this.#verifyClock(), this.checkHistory()]);
+    this.#ready.fire();
   }
+
+  /** Waits for the first successful start(). */
+  ready() { return this.#ready.promise; }
 
   stop() {
     this.#history.close();
     this.#stream?.close();
+    this.endBulk();
   }
 
-  /** The connection for direct requests, e.g. candles of past years (history.js). */
-  historyClient() { return this.#history.client(); }
+  /**
+   * A connection for direct requests. The server limits every connection separately, so nothing urgent has to wait:
+   * long downloads use the bulk one, watched pairs the one of their stream, everything else the main one.
+   */
+  client({ symbol, bulk = false } = {}) {
+    if (bulk) return (this.#bulk ??= new Link({ client: this.#clientOptions, log: this.#log })).client();
+    return (this.#stream && this.#watched.has(symbol) ? this.#stream : this.#history).client();
+  }
+
+  /** Closes the connection for long downloads; the next download opens a new one. */
+  endBulk() {
+    if (!this.#bulk) return;
+    this.#bulk.close();
+    this.#oldFrames += this.#bulk.frames;
+    this.#bulk = null;
+  }
 
   /** Pairs that can be traded right now, the best payout first. */
   active() {
@@ -76,14 +100,38 @@ export class QuoteFeed {
    * The server clock is two hours ahead of UTC. Should the broker ever move it, we would take hour-old quotes for
    * fresh ones without noticing. So: there must be ticks for this minute and none for the next hour.
    */
-  async verifyClock() {
-    const pair = this.active().find(asset => asset.otc); // OTC pairs never close
-    if (!pair) throw new Error('брокер не показує жодної активної OTC-пари');
-    const client = await this.#history.client();
+  async #verifyClock() {
     const now = this.#now();
-    const [current, future] = await Promise.all([client.ticks(pair.symbol, now, 60), client.ticks(pair.symbol, now + HOUR, MAX_TICKS_SPAN_S)]);
-    if (future.length) throw new Error('годинник сервера котировок змістився: час котировок більше не збігається з UTC');
-    if (!current.length) throw new Error(`немає свіжих котировок ${pair.symbol}: сервер мовчить або його годинник змістився`);
+    const [current, future] = await Promise.all([this.#firstTick(now, 60), this.#firstTick(now + HOUR, MAX_TICKS_SPAN_S)]);
+    if (future < Infinity) throw new Error('годинник сервера котировок змістився: час котировок більше не збігається з UTC');
+    if (current === Infinity) throw new Error('немає свіжих котировок: сервер мовчить або його годинник змістився');
+  }
+
+  /**
+   * The broker forgets the raw ticks of all pairs at once: on 01.01.2027 it had every one since 23:00:00 UTC and none
+   * before. What it has forgotten looks just like a closed market, so we must always know since when it remembers.
+   */
+  async checkHistory() {
+    let kept = this.#now();
+    let gone = Math.max(this.historyFrom, kept - DAY);
+    if (await this.#firstTick(gone + MINUTE, 61) - gone <= MAX_STEP_MS) {
+      this.historyFrom = gone;
+      return;
+    }
+    while (kept - gone > (MAX_TICKS_SPAN_S - 1) * 1000) {
+      const middle = (gone + kept) / 2;
+      if (await this.#firstTick(middle, 60) < Infinity) kept = middle; else gone = middle;
+    }
+    this.historyFrom = Math.floor(Math.min(kept, await this.#firstTick(kept, MAX_TICKS_SPAN_S)) / 1000) * 1000;
+  }
+
+  /** The earliest tick on a page of the history, in any of a few pairs that hardly ever close. */
+  async #firstTick(before, seconds) {
+    const pairs = this.active().filter(asset => asset.otc).slice(0, WITNESSES);
+    if (!pairs.length) throw new Error('брокер не показує жодної активної OTC-пари');
+    const client = await this.#history.client();
+    const pages = await Promise.all(pairs.map(pair => client.ticks(pair.symbol, before, seconds)));
+    return pages.flat().reduce((first, [t]) => Math.min(first, t), Infinity);
   }
 
   /**
@@ -93,24 +141,26 @@ export class QuoteFeed {
   async refresh(symbol, depthMs = 30 * MINUTE) {
     const pair = this.#pair(symbol);
     const now = this.#now();
-    const from = Math.max(pair.until, now - depthMs);
-    const ticks = await this.#fetch(symbol, from, now);
-    if (from > pair.until) pair.from = from; // the past before `from` is unknown, completeness starts here
+    const known = this.#completeUntil(pair);
+    const from = Math.max(known, now - depthMs, this.historyFrom);
+    const ticks = await this.#fetch(symbol, from - OVERLAP_MS, now);
+    if (from > known) pair.from = from; // the past before `from` is unknown, completeness starts here
     pair.until = Math.max(pair.until, now - SETTLE_MS);
     return ticks.length ? pair.series.merge(ticks) : 0;
   }
 
-  /** Refreshes many pairs at once. Returns the symbols that failed; they simply catch up next time. */
+  /** Brings many pairs up to date at once. Returns the symbols that failed; they simply catch up next time. */
   async refreshAll(symbols) {
     const results = await Promise.allSettled(symbols.map(symbol => this.refresh(symbol)));
     return symbols.filter((_, i) => results[i].status === 'rejected');
   }
 
-  /** Switches the live stream to exactly these pairs. An empty list ends it. */
-  async watch(symbols) {
-    const wanted = new Set(symbols);
+  /** Switches the live stream to these pairs and to those that others have wished for. An empty list withdraws the wish. */
+  async watch(symbols, who = 'page') {
+    this.#wishes.set(who, symbols);
+    const wanted = new Set([...this.#wishes.values()].flat());
     const mustDrop = [...this.#watched].some(symbol => !wanted.has(symbol));
-    const added = symbols.filter(symbol => !this.#watched.has(symbol));
+    const added = [...wanted].filter(symbol => !this.#watched.has(symbol));
     this.#watched = wanted;
     if (this.#stream && mustDrop) {
       this.#oldFrames += this.#stream.frames;
@@ -137,43 +187,44 @@ export class QuoteFeed {
   /** Candles from the ticks in memory: { closed, forming }. See candles.js. */
   candles(symbol, periodS) {
     const pair = this.#pair(symbol);
-    return buildCandles(pair.series.between(), periodS * 1000, { from: knownFrom(pair), until: pair.until });
-  }
-
-  /**
-   * The last closed candles (150 at most), exact to this second, and the one still forming: the broker's own candles
-   * for the past and ours, built from ticks, for the minutes that are not published yet. For periods up to an hour.
-   */
-  async recentCandles(symbol, periodS, count = 150) {
-    if (periodS > 3600) throw new RangeError('довші за годину свічки бери з historyClient().candles()');
-    const step = periodS * 1000;
-    const until = this.#now() - SETTLE_MS;
-    const ownFrom = candleStart(until - CANDLES_SETTLE_MS, step);
-    const client = await this.#clientFor(symbol);
-    const [older, ticks] = await Promise.all([
-      client.candles(symbol, ownFrom - step, periodS, count),
-      this.ticksBetween(symbol, ownFrom, until),
-    ]);
-    const own = buildCandles(ticks, step, { from: ownFrom, until });
-    return { closed: [...older.sort((a, b) => a.t - b.t), ...own.closed].slice(-count), forming: own.forming };
+    return buildCandles(pair.series.between(), periodS * 1000, { from: knownFrom(pair), until: this.#completeUntil(pair) });
   }
 
   /** Last known tick [UTC ms, price] of the pair. */
   last(symbol) { return this.#pairs.get(symbol)?.series.last; }
 
+  /** The moment up to which no tick of the pair is missing in memory. */
+  knownUntil(symbol) {
+    const pair = this.#pairs.get(symbol);
+    return pair ? this.#completeUntil(pair) : -Infinity;
+  }
+
   /** Whether every tick with from <= time < to is in memory. */
   covers(symbol, from, to) {
     const pair = this.#pairs.get(symbol);
-    return pair !== undefined && knownFrom(pair) <= from && pair.until >= to;
+    return pair !== undefined && knownFrom(pair) <= from && this.#completeUntil(pair) >= to;
   }
 
-  /** All ticks with from <= time < to: from memory when it has all of them, otherwise from the server. */
-  async ticksBetween(symbol, from, to) {
+  /**
+   * All ticks with from <= time < to: from memory when it has all of them, otherwise from the server.
+   * A time that the server has already forgotten is a RangeError: a hole must never look like a quiet market.
+   * After bulk downloads the caller does the last check, once for all of them: see checkHistory().
+   */
+  async ticksBetween(symbol, from, to, { bulk = false } = {}) {
     if (this.covers(symbol, from, to)) return this.#pair(symbol).series.between(from, to);
+    this.#mustRemember(symbol, from);
+    const ticks = await this.#fetch(symbol, from, to, bulk);
+    if (!bulk && !ticks.some(([t]) => t < from + MAX_STEP_MS)) { // a quiet market, or has the broker forgotten it just now?
+      await this.checkHistory();
+      this.#mustRemember(symbol, from);
+    }
     const series = new TickSeries();
-    const ticks = await this.#fetch(symbol, from, to);
     if (ticks.length) series.merge(ticks);
     return series.between(from, to);
+  }
+
+  #mustRemember(symbol, from) {
+    if (from < this.historyFrom) throw new RangeError(`${symbol}: немає тіків від ${new Date(from).toISOString()}, брокер їх уже не зберігає`);
   }
 
   health() {
@@ -184,7 +235,7 @@ export class QuoteFeed {
       streaming: this.#stream?.ready ?? false,
       watched: [...this.#watched],
       lagMs: lags.length ? { median: at(0.5), p95: at(0.95), max: at(1), ticks: lags.length } : null,
-      frames: this.#oldFrames + this.#history.frames + (this.#stream?.frames ?? 0),
+      frames: this.#oldFrames + this.#history.frames + (this.#stream?.frames ?? 0) + (this.#bulk?.frames ?? 0),
     };
   }
 
@@ -192,7 +243,7 @@ export class QuoteFeed {
     if (event.kind === 'assets') {
       for (const asset of event.assets) this.assets.set(asset.symbol, asset);
       this.assetsAt = receivedAt;
-      this.#assetsArrived();
+      this.#assets.fire();
       this.#onAssets(event.assets);
     } else if (event.kind === 'opening') {
       const pair = this.#pair(event.symbol);
@@ -226,7 +277,7 @@ export class QuoteFeed {
     pair.joining ??= new Promise(resolve => setTimeout(resolve, SETTLE_MS + 500))
       .then(() => this.refresh(symbol))
       .then(() => { pair.live = epoch === this.#streamEpoch; })
-      .catch(error => this.#log(`Не вдалося дозаповнити ${symbol}: ${error.message}`))
+      .catch(error => { if (epoch === this.#streamEpoch) this.#log(`Не вдалося дозаповнити ${symbol}: ${error.message}`); })
       .finally(() => { pair.joining = null; });
   }
 
@@ -235,18 +286,19 @@ export class QuoteFeed {
     for (const pair of this.#pairs.values()) pair.live = false;
   }
 
-  /** Watched pairs use the connection of their stream: background work on the other one never makes them wait. */
-  #clientFor(symbol) {
-    return (this.#stream && this.#watched.has(symbol) ? this.#stream : this.#history).client();
-  }
-
-  async #fetch(symbol, from, to) {
-    const client = await this.#clientFor(symbol);
+  async #fetch(symbol, from, to, bulk = false) {
+    const client = await this.client({ symbol, bulk });
     const pages = [];
-    for (let before = to; before > from; before -= MAX_TICKS_SPAN_S * 1000) {
+    // A page holds only the whole seconds strictly between its two ends, so neighbours must overlap by one.
+    for (let before = to; before > from; before -= (MAX_TICKS_SPAN_S - 1) * 1000) {
       pages.push(client.ticks(symbol, before, Math.ceil(Math.min(MAX_TICKS_SPAN_S, (before - from) / 1000 + 1))));
     }
     return (await Promise.all(pages)).flat();
+  }
+
+  /** No tick of the pair before this moment is missing. A live pair never pauses for a whole second, so the last tick tells a little more. */
+  #completeUntil(pair) {
+    return pair.live ? Math.max(pair.until, Math.min(pair.until + 1000, this.#now() - SETTLE_MS)) : pair.until;
   }
 
   #pair(symbol) {
@@ -261,6 +313,12 @@ export class QuoteFeed {
 }
 
 const knownFrom = pair => Math.max(pair.from, pair.series.trimmedTo);
+
+/** A promise that somebody else fulfils later. */
+function signal() {
+  const { promise, resolve: fire } = Promise.withResolvers();
+  return { promise, fire };
+}
 
 function within(ms, promise, message) {
   let timer;

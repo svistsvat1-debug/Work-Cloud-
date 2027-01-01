@@ -4,11 +4,12 @@ import { DurableObject } from 'cloudflare:workers';
 import { openWorkerSocket } from './po/sockets.js';
 import { Archive } from './quotes/archive.js';
 import { QuoteFeed } from './quotes/feed.js';
+import { PERIODS } from './quotes/history.js';
 import { Recorder, nextCycle } from './quotes/recorder.js';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
-const CHART_CANDLES = 90;
+const CHART_CANDLES = 1000;
 const MAX_LIVE = 4; // pairs streamed at once: each one takes about 17% of the free daily limit if it runs all day
 
 export default {
@@ -25,7 +26,7 @@ const quotes = env => env.QUOTES.getByName('main', { locationHint: 'eeur' });
 
 export class QuoteHub extends DurableObject {
   #feed; #archive; #recorder;
-  #pages = new Map(); // open page -> the pair it is watching
+  #pages = new Map(); // open page -> { symbol, periodS } it is watching, or null
   #startedAt = Date.now();
   #updatedAt = null;
   #problem = null;
@@ -55,21 +56,28 @@ export class QuoteHub extends DurableObject {
     // The next wake-up is planned before anything else, so that no error can stop the cycle.
     await this.ctx.storage.setAlarm(nextCycle(Date.now()));
     try {
-      await this.#recorder.cycle();
+      await this.#recorder.update();
       this.#updatedAt = Date.now();
       this.#problem = null;
+      this.#showMarket();
+      await Promise.all([...this.#pages.keys()].map(page => this.#showChart(page)));
+      await this.#recorder.record();
     } catch (error) {
       this.#problem = error.message;
       console.error(error);
+      this.#showMarket();
     }
-    this.#showMarket();
-    await Promise.allSettled([...this.#pages].map(([page, symbol]) => this.#showChart(page, symbol)));
   }
 
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === '/live' && request.headers.get('Upgrade') === 'websocket') return this.#openPage();
-    if (url.pathname === '/ticks') return this.#downloadTicks(url.searchParams);
+    try {
+      if (url.pathname === '/candles') return await this.#downloadCandles(url.searchParams);
+      if (url.pathname === '/ticks') return await this.#downloadTicks(url.searchParams);
+    } catch (error) {
+      return new Response(error.message, { status: error instanceof RangeError ? 404 : 502 });
+    }
     return new Response('Немає такої сторінки', { status: 404 });
   }
 
@@ -88,28 +96,35 @@ export class QuoteHub extends DurableObject {
     return new Response(null, { status: 101, webSocket: browser });
   }
 
-  /** The page either measures its distance to us ({ ping }) or wants to see a pair live ({ watch }). */
+  /** The page either measures its distance to us ({ ping }) or wants to see a pair live ({ watch, periodS }). */
   async #hear(page, message) {
-    const { ping, watch: symbol } = JSON.parse(message);
+    const { ping, watch: symbol, periodS } = JSON.parse(message);
     if (ping) return send(page, { type: 'pong', ping });
     await this.#feed.ready(); // a page can come back sooner than the bot has the list of pairs after a restart
-    if (!this.#feed.assets.has(symbol)) return;
-    this.#pages.set(page, symbol);
-    await Promise.all([this.#watchChosen(), this.#showChart(page, symbol)]);
+    if (!this.#feed.assets.has(symbol) || !Object.values(PERIODS).includes(periodS)) return;
+    this.#pages.set(page, { symbol, periodS });
+    await Promise.all([this.#watchChosen(), this.#showChart(page)]);
     // By now the stream and the history have met without a gap, so the forming candle becomes exact as well.
-    setTimeout(() => this.#showChart(page, symbol).catch(error => console.error(error)), 4000);
+    setTimeout(() => this.#showChart(page), 4000);
   }
 
   #watchChosen() {
-    const chosen = [...new Set(this.#pages.values())].filter(Boolean);
-    return this.#feed.watch(chosen.slice(-MAX_LIVE));
+    const chosen = [...this.#pages.values()].filter(Boolean).map(({ symbol }) => symbol);
+    return this.#feed.watch([...new Set(chosen)].slice(-MAX_LIVE));
   }
 
-  async #showChart(page, symbol) {
-    if (!symbol || this.#pages.get(page) !== symbol) return;
-    const { closed, forming } = await this.#feed.recentCandles(symbol, 60, CHART_CANDLES);
-    const row = candle => [candle.t, candle.o, candle.h, candle.l, candle.c];
-    if (this.#pages.get(page) === symbol) send(page, { type: 'chart', symbol, closed: closed.map(row), forming: forming && row(forming) });
+  /** Should it fail, the page simply gets its candles a minute later. */
+  async #showChart(page) {
+    const chosen = this.#pages.get(page);
+    if (!chosen) return;
+    const { symbol, periodS } = chosen;
+    try {
+      const { closed, forming, until } = await this.#recorder.candles(symbol, periodS, CHART_CANDLES);
+      const row = candle => [candle.t, candle.o, candle.h, candle.l, candle.c];
+      if (this.#pages.get(page) === chosen) send(page, { type: 'chart', symbol, periodS, until, closed: closed.map(row), forming: forming && row(forming) });
+    } catch (error) {
+      console.error(error);
+    }
   }
 
   #showMarket() { this.#show(this.#market()); }
@@ -129,7 +144,18 @@ export class QuoteHub extends DurableObject {
 
   /** Sends to every open page, or only to those watching `symbol`. */
   #show(message, symbol) {
-    for (const [page, watched] of this.#pages) if (!symbol || watched === symbol) send(page, message);
+    for (const [page, watched] of this.#pages) if (!symbol || watched?.symbol === symbol) send(page, message);
+  }
+
+  /** /candles?symbol=EURUSD_otc&period=m5&count=1000 returns the last closed candles as CSV, the newest at the end. */
+  async #downloadCandles(query) {
+    const symbol = query.get('symbol'), period = query.get('period') ?? 'm1', count = Number(query.get('count') ?? 1000);
+    await this.#feed.ready();
+    if (!this.#feed.assets.has(symbol) || !PERIODS[period] || !(count >= 1)) {
+      return new Response(`Потрібні symbol, period (${Object.keys(PERIODS).join(', ')}) і count`, { status: 400 });
+    }
+    const { closed } = await this.#recorder.candles(symbol, PERIODS[period], Math.floor(count));
+    return csv(`${symbol}-${period}`, 'time,open,high,low,close', closed.map(({ t, o, h, l, c }) => [t, o, h, l, c]));
   }
 
   /** /ticks?symbol=EURUSD_otc&from=2027-01-01T10:00Z&to=2027-01-01T11:00Z returns raw ticks as CSV, a day at most. */
@@ -138,16 +164,18 @@ export class QuoteHub extends DurableObject {
     const to = query.has('to') ? Date.parse(query.get('to')) : Date.now();
     const from = query.has('from') ? Date.parse(query.get('from')) : to - 60 * MINUTE;
     if (!symbol || !(from < to) || to - from > DAY) return new Response('Потрібні symbol, from і to, не більше доби', { status: 400 });
-    try {
-      const ticks = await this.#recorder.ticks(symbol, from, to);
-      const csv = 'time,price\n' + ticks.map(([t, price]) => `${new Date(t).toISOString()},${price}\n`).join('');
-      return new Response(csv, { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="ticks.csv"' } });
-    } catch (error) {
-      return new Response(error.message, { status: error instanceof RangeError ? 404 : 502 });
-    }
+    await this.#feed.ready();
+    return csv(`${symbol}-ticks`, 'time,price', await this.#recorder.ticks(symbol, from, to));
   }
 }
 
 function send(page, message) {
   try { page.send(JSON.stringify(message)); } catch { /* the page has just closed */ }
+}
+
+/** @param {number[][]} rows each begins with a time in UTC ms */
+function csv(name, header, rows) {
+  const text = `${header}\n${rows.map(([t, ...values]) => `${new Date(t).toISOString()},${values}\n`).join('')}`;
+  const headers = { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${name.replace(/[^\w.-]/g, '')}.csv"` };
+  return new Response(text, { headers });
 }

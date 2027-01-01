@@ -6,7 +6,10 @@ import { SERVER_SHIFT_MS } from '../src/po/market.js';
 import { buildCandles } from '../src/quotes/candles.js';
 
 export const START = Date.UTC(2027, 0, 1, 12, 0, 20);
+const SECOND = 1000, MINUTE = 60 * SECOND, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 const TICK_MS = 500;
+/** Ticks are rarer in the distant past, [since, step]: otherwise a thousand daily candles would take for ever. */
+const ERAS = [[-Infinity, 5 * MINUTE], [Date.UTC(2026, 11, 28), 20 * SECOND], [Date.UTC(2026, 11, 31, 22), TICK_MS]];
 const utf8 = new TextEncoder();
 
 /** The price every pair has at a given tick. */
@@ -16,9 +19,11 @@ export class FakeBroker {
   sockets = [];
   requests = []; // [time, asset] of every history request that arrived
   ignores = () => false; // (request) => true: this history request stays without an answer
+  late = () => 0; // (t) => ms: how long after its birth a tick appears in the history
+  quiet = () => false; // (t, symbol) => true: this pair has no tick at this moment
   online = true;
 
-  /** @param {{ pairs?: Record<string, number>, shiftMs?: number }} options pairs: symbol -> payout */
+  /** @param {{ pairs?: Record<string, number>, shiftMs?: number }} options pairs: symbol -> payout; shiftMs: server clock minus UTC */
   constructor({ pairs = { EURUSD_otc: 92, GBPUSD_otc: 91, AUDCAD_otc: 90 }, shiftMs = SERVER_SHIFT_MS } = {}) {
     this.pairs = pairs;
     this.symbols = Object.keys(pairs);
@@ -34,17 +39,29 @@ export class FakeBroker {
   };
 
   /** All ticks with from <= time <= to that exist by now, as [UTC ms, price]. */
-  ticks(from, to) {
+  ticks(from, to, symbol = this.symbols[0]) {
     const out = [];
-    const end = Math.min(to, Date.now());
-    for (let t = Math.ceil(from / TICK_MS) * TICK_MS; t <= end; t += TICK_MS) out.push([t, priceAt(t)]);
+    ERAS.forEach(([since, step], i) => {
+      const end = Math.min(to, Date.now(), (ERAS[i + 1]?.[0] ?? Infinity) - 1);
+      for (let t = Math.ceil(Math.max(from, since) / step) * step; t <= end; t += step) if (!this.quiet(t, symbol)) out.push([t, priceAt(t)]);
+    });
     return out;
   }
 
-  /** Candles the way the server publishes them: the last minutes are missing. */
-  candles(from, to, periodMs) {
-    const known = Date.now() - 4 * 60_000;
-    return buildCandles(this.ticks(from, Math.min(to, known)), periodMs, { from, until: known }).closed;
+  /** All older ticks are forgotten every night at 23:00 UTC. */
+  get forgottenUntil() { return Math.floor((Date.now() + HOUR) / DAY) * DAY - HOUR; }
+
+  /** What one request for ticks returns: whole seconds strictly between its two ends. */
+  tickPage(before, seconds, symbol) {
+    const from = (Math.floor(before / SECOND - seconds) + 1) * SECOND;
+    return this.ticks(Math.max(from, this.forgottenUntil), Math.ceil(before / SECOND) * SECOND - 1, symbol).filter(([t]) => t + this.late(t) <= Date.now());
+  }
+
+  /** Candles the way the server publishes them: minutes late, and the last one looks finished although it is not. */
+  candles(from, to, periodMs, symbol) {
+    const known = Date.now() - 4 * MINUTE;
+    const { closed, forming } = buildCandles(this.ticks(from, Math.min(to, known), symbol), periodMs, { from, until: known });
+    return forming ? [...closed, forming] : closed;
   }
 
   serverSeconds(t) { return (t + this.shiftMs) / 1000; }
@@ -52,7 +69,7 @@ export class FakeBroker {
   #stream() {
     const t = Math.floor(Date.now() / TICK_MS) * TICK_MS;
     for (const socket of this.sockets) {
-      for (const symbol of socket.subscribed) socket.event('updateStream', [[symbol, this.serverSeconds(t), priceAt(t)]]);
+      for (const symbol of socket.subscribed) if (!this.quiet(t, symbol)) socket.event('updateStream', [[symbol, this.serverSeconds(t), priceAt(t)]]);
     }
   }
 }
@@ -83,6 +100,8 @@ class FakeSocket extends EventTarget {
     }
   }
 
+  get isOpen() { return this.#open; }
+
   /** The line goes dead without a word, as when a phone loses its network. */
   freeze() { this.#open = false; }
 
@@ -102,14 +121,14 @@ class FakeSocket extends EventTarget {
     const { asset, index, time, offset, period } = request;
     const broker = this.#broker;
     broker.requests.push([Date.now(), asset]);
-    const minute = Math.floor(Date.now() / 60_000);
+    const minute = Math.floor((Date.now() + broker.shiftMs) / MINUTE);
     if (minute !== this.#minute) [this.#minute, this.#answered] = [minute, 0];
     if (++this.#answered > 120 || broker.ignores(request)) return;
-    const to = time * 1000 - broker.shiftMs;
+    const before = time * SECOND - broker.shiftMs;
     const data = period === 1
-      ? broker.ticks(to - offset * 1000, to).map(([t, price]) => ({ asset, time: broker.serverSeconds(t), price }))
-      : broker.candles(to - (offset - period) * 1000, to + period * 1000 - 1, period * 1000)
-        .map(c => ({ time: broker.serverSeconds(c.t), open: c.o, high: c.h, low: c.l, close: c.c, volume: c.ticks }));
+      ? broker.tickPage(before, offset, asset).map(([t, price]) => ({ asset, time: broker.serverSeconds(t), price }))
+      : broker.candles(before - (offset - period) * SECOND, before + period * SECOND - 1, period * SECOND, asset)
+        .map(c => ({ time: broker.serverSeconds(c.t), open: c.o, high: c.h, low: c.l, close: c.c, volume: 0 }));
     // Later requests get their answers first: the client must match them by index.
     setTimeout(() => this.event('loadHistoryPeriodFast', { asset, index, period, data }), 100 + (broker.requests.length % 3) * 40);
   }
@@ -124,8 +143,8 @@ export function assetRow(symbol, payout, active = true) {
   return [1, symbol, symbol, 'currency', 5, payout, 60, 30, 3, symbol.endsWith('_otc') ? 1 : 0, 0, 0, [], 0, active, [{ time: 60 }, { time: 300 }], 0, 5, 0];
 }
 
-export function startClock() {
-  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: START });
+export function startClock(now = START) {
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now });
 }
 
 /** Lets `ms` of simulated time pass, giving promises a chance to run in between. */

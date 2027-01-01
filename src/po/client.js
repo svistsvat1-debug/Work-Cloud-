@@ -9,11 +9,15 @@ export const MAX_TICKS_SPAN_S = 2000;
 export const MAX_CANDLES = 150;
 
 /**
- * The server answers 120 history requests per connection in a clock minute and silently ignores the rest.
- * We stay below that in any window a little longer than a minute, so nothing depends on the exact phase of its clock.
+ * The server answers 120 history requests per connection in every minute of the clock and silently ignores the rest.
+ * We stop a little earlier, and a request that leaves this close to the turn of a minute counts for both.
  */
 const QUOTA = 115;
-const QUOTA_WINDOW_MS = 61_000;
+const TURN_MS = 300;
+const MINUTE = 60_000;
+
+/** How many ticks and candles may be on their way at once: a minute of ticks for every pair, or eight full pages. */
+const MAX_ROWS_UNDERWAY = 30_000;
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -31,7 +35,8 @@ export class TerminalClient {
   #decoder = new PacketDecoder();
   #queue = []; // history requests waiting for their turn
   #pending = new Map(); // history requests on their way: index -> { resolve, reject }
-  #sentAt = []; // when the requests of the current quota window were sent
+  #rowsUnderway = 0;
+  #sentAt = []; // when the requests that count for this minute were sent
   #pumpTimer = null;
   #sequence = 0;
   #lastFrameAt = 0;
@@ -44,11 +49,11 @@ export class TerminalClient {
    * @param {() => Promise<WebSocket>} options.openSocket opens a WebSocket that delivers binary frames as ArrayBuffer
    * @param {{ market?: (event: object, receivedAt: number) => void, close?: (reason: string) => void }} [options.on]
    */
-  constructor({ openSocket, on = {}, now = Date.now, maxParallel = 8, answerTimeoutMs = 6000, signInTimeoutMs = 12_000 }) {
+  constructor({ openSocket, on = {}, now = Date.now, answerTimeoutMs = 6000, signInTimeoutMs = 12_000 }) {
     this.#openSocket = openSocket;
     this.#on = on;
     this.#now = now;
-    this.#limits = { maxParallel, answerTimeoutMs, signInTimeoutMs };
+    this.#limits = { answerTimeoutMs, signInTimeoutMs };
   }
 
   /** Resolves once the server has confirmed the guest sign-in. */
@@ -74,7 +79,10 @@ export class TerminalClient {
   /** Adds the pair to the live stream. The server cannot remove one again: for that, open a new connection. */
   subscribe(symbol) { this.#send('changeSymbol', { asset: symbol, period: 60 }); }
 
-  /** Raw ticks [UTC ms, price] of up to 2000 seconds before `before` (UTC ms). The server keeps them for about 12 hours. */
+  /**
+   * Raw ticks [UTC ms, price] of up to 2000 seconds before `before` (UTC ms): only the whole seconds strictly between
+   * `before - seconds` and `before`. The server keeps them for less than a day, see QuoteFeed.checkHistory().
+   */
   ticks(symbol, before, seconds) { return this.#request(symbol, before, Math.min(seconds, MAX_TICKS_SPAN_S), 1); }
 
   /** Up to 150 candles of `periodS` seconds, the newest one opening at or before `before` (UTC ms). */
@@ -85,7 +93,8 @@ export class TerminalClient {
       try {
         return await new Promise((resolve, reject) => {
           if (!this.ready) return reject(new Error('немає з\'єднання'));
-          this.#queue.push({ symbol, time: toServerSeconds(before), offset, period, resolve, reject });
+          const rows = period === 1 ? offset * 2 : offset / period; // most pairs tick twice a second
+          this.#queue.push({ symbol, time: toServerSeconds(before), offset, period, rows, resolve, reject });
           this.#pump();
         });
       } catch (error) {
@@ -94,14 +103,15 @@ export class TerminalClient {
     }
   }
 
-  /** Sends queued requests as fast as the quota allows. */
+  /** Sends queued requests as fast as the limits allow. */
   #pump() {
     clearTimeout(this.#pumpTimer);
-    while (this.#queue.length && this.#pending.size < this.#limits.maxParallel) {
+    while (this.#queue.length && (!this.#pending.size || this.#rowsUnderway + this.#queue[0].rows <= MAX_ROWS_UNDERWAY)) {
       const now = this.#now();
-      while (this.#sentAt[0] <= now - QUOTA_WINDOW_MS) this.#sentAt.shift();
+      const minute = Math.floor((now - TURN_MS) / MINUTE);
+      while (this.#sentAt.length && Math.floor((this.#sentAt[0] + TURN_MS) / MINUTE) < minute) this.#sentAt.shift();
       if (this.#sentAt.length >= QUOTA) {
-        this.#pumpTimer = setTimeout(() => this.#pump(), this.#sentAt[0] + QUOTA_WINDOW_MS - now);
+        this.#pumpTimer = setTimeout(() => this.#pump(), (minute + 1) * MINUTE + TURN_MS - now);
         return;
       }
       this.#sentAt.push(now);
@@ -109,12 +119,14 @@ export class TerminalClient {
     }
   }
 
-  #dispatch({ symbol, time, offset, period, resolve, reject }) {
+  #dispatch({ symbol, time, offset, period, rows, resolve, reject }) {
     this.#sequence = (this.#sequence + 1) % 900;
     const index = Number(`${Math.floor(time)}${100 + this.#sequence}`); // the server returns it with the answer
+    this.#rowsUnderway += rows;
     const finish = settle => value => {
       clearTimeout(timer);
       this.#pending.delete(String(index));
+      this.#rowsUnderway -= rows;
       settle(value);
       this.#pump();
     };
