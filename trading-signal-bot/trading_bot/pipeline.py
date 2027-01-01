@@ -62,7 +62,7 @@ class SignalPipeline:
             pattern_weights=weights,
         )
         query = _rag_query(candidates)
-        knowledge = self.knowledge.search(query, k=5)
+        knowledge = _analysis_memory(self.knowledge.search(query, k=8))
         signal: Signal
         if not candidates:
             signal = signal_from_rules([], knowledge)
@@ -86,10 +86,20 @@ class SignalPipeline:
         return signal
 
 
+def _analysis_memory(hits: list[str]) -> list[str]:
+    useful = []
+    markers = ("тренд", "свіч", "експірац", "структур", "підтрим", "опір", "патерн", "відкат", "рівн")
+    for hit in hits:
+        text = hit.lower()
+        if any(marker in text for marker in markers):
+            useful.append(hit)
+    return useful or hits
+
+
 def _rag_query(candidates) -> str:
     if not candidates:
         return "коли краще не торгувати немає сетапу ризик менеджмент"
-    parts = ["мультитаймфрейм тренд підтримка опір свічковий патерн"]
+    parts = ["мультитаймфрейм тренд підтримка опір свічковий патерн структура відкат експірація ймовірність"]
     for item in candidates[:5]:
         parts.append(item.symbol)
         parts.append("вище" if item.direction == "CALL" else "нижче")

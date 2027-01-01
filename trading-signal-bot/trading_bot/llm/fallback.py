@@ -26,7 +26,8 @@ def signal_from_rules(candidates: list[Candidate], knowledge: list[str], reason:
             f"Серед пар з достатньою впевненістю обрано цю: впевненість вища, далі більша виплата {float(payout):.0f}%."
         )
     if knowledge:
-        rationale.append("Рішення звірене з локальною базою знань.")
+        note = knowledge[0].split("] ", 1)[-1].replace("\n", " ").strip()
+        rationale.append("Пам'ять аналізу: " + note[:180])
     if reason:
         rationale.append(reason)
     while len(rationale) < 3:
@@ -36,7 +37,7 @@ def signal_from_rules(candidates: list[Candidate], knowledge: list[str], reason:
         direction=best.direction,
         expiration_min=best.expiration_min,
         confidence=confidence,
-        rationale=rationale[:8],
+        rationale=rationale[:10],
         skip=False,
         engine="rules",
         candidates=candidates,
