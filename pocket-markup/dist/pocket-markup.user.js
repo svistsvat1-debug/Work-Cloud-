@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Авторазметка Pocket Option
 // @description  FVG, ордер-блоки, уровни, трендовый канал и свечные паттерны поверх графика
-// @version      1.1.0
+// @version      1.1.1
 // @match        *://pocketoption.com/*
 // @match        *://*.pocketoption.com/*
 // @match        *://po.trade/*
@@ -565,7 +565,7 @@ const module = undefined;
   if (window.__pocketMarkup) return;
 
   const { Engine, lineAt } = window.PMEngine || PMEngine;
-  const VERSION = '1.1.0';
+  const VERSION = '1.1.1';
 
   /* ---------- налаштування ---------- */
 
@@ -592,7 +592,7 @@ const module = undefined;
   /* ---------- пошук графіка на сторінці ---------- */
 
   function findChart() {
-    for (const cv of document.querySelectorAll('canvas.plot, .chart-container canvas')) {
+    for (const cv of document.querySelectorAll('canvas:not([data-pocket-markup])')) {
       const key = Object.keys(cv).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
       let f = key && cv[key];
       for (let d = 0; f && d < 40; d++, f = f.return) {
@@ -613,6 +613,7 @@ const module = undefined;
 
   function attach() {
     const found = findChart();
+    lost(!found);
     if (!found) { chart = null; return; }
     if (chart && chart.plot === found.plot && cv && cv.isConnected) return;
     detach();
@@ -632,6 +633,20 @@ const module = undefined;
       chart.off = () => { alive = false; };
     }
     feed = null;
+  }
+
+  /* Скрипт працює, а графіка немає: кажемо про це, щоб «нічого не видно» не було загадкою. */
+  let missing = null, since = 0;
+  function lost(yes) {
+    const page = yes && [...document.querySelectorAll('canvas')].some((c) => c.clientHeight > 150); // сторінка з графіком, а не профіль чи каса
+    if (!page) { if (missing) missing.remove(); missing = null; since = 0; return; }
+    since = since || performance.now();
+    if (missing || performance.now() - since < 5000 || !document.body) return;
+    missing = document.createElement('div');
+    missing.setAttribute('data-pocket-markup-lost', '');
+    missing.textContent = 'Разметка: график не найден';
+    missing.style.cssText = `position:fixed;left:50%;top:70px;transform:translateX(-50%);z-index:2147482000;pointer-events:none;padding:8px 12px;border-radius:16px;border:1.5px solid ${C.level};background:${C.bg};color:${C.level};font:700 12px -apple-system,"SF Pro Text","Noto Sans",sans-serif;white-space:nowrap`;
+    document.body.appendChild(missing);
   }
 
   function detach() {
