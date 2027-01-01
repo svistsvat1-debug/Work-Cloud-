@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Авторазметка Pocket Option
 // @description  FVG, ордер-блоки, уровни, трендовый канал и свечные паттерны поверх графика
-// @version      1.2.0
+// @version      1.3.0
 // @match        *://pocketoption.com/*
 // @match        *://*.pocketoption.com/*
 // @match        *://po.trade/*
@@ -35,7 +35,6 @@ const module = undefined;
     away: 0.5, // ціна має відійти від зони хоча б на стільки ATR, щоб повернення рахувалось
     impulse: 1.3, // імпульс, що ламає структуру, ATR
     touch: 0.12, // наскільки близько кінчик тіні має бути до лінії чи рівня, щоб це був дотик, ATR
-    lookback: 150, // вікно для профілю об'єму
     view: 60, // вікно для рівнів і каналу: стільки свічок видно на екрані телефона
   };
 
@@ -374,8 +373,7 @@ const module = undefined;
     _levels(i) {
       const from = max(0, i - this.o.view), a = this.atr[i], tol = this.o.touch * a;
       const ps = this.tips.filter((p) => p.i >= from).sort((x, y) => x.p - y.p);
-      const prof = this._profile(max(0, i - this.o.lookback), i), all = [];
-      this.poc = prof.poc;
+      const all = [];
       for (let x = 0; x < ps.length; x++) {
         const hit = [];
         for (let y = x; y < ps.length && ps[y].p - ps[x].p <= 2 * tol; y++) hit.push(ps[y]);
@@ -394,36 +392,12 @@ const module = undefined;
         const thick = 0.3 * a - (hi - lo), lows = hit.filter((t) => t.k < 0).length * 2 >= hit.length;
         if (thick > 0) { if (lows) hi += thick; else lo -= thick; }
         const p = (lo + hi) / 2;
-        all.push({ p, lo, hi, n: hit.length, cross, first, t0: this.c[first].t, lastI, tips: hit, vol: prof.at(p, tol) });
+        all.push({ p, lo, hi, n: hit.length, cross, first, t0: this.c[first].t, lastI, tips: hit });
       }
       // з рівнів, що накладаються, лишаємо той, де дотиків більше
       all.sort((x, y) => y.n - y.cross - (x.n - x.cross) || y.lastI - x.lastI);
       this.levels = [];
       for (const l of all) if (!this.levels.some((q) => l.lo <= q.hi && q.lo <= l.hi)) this.levels.push(l);
-    }
-
-    /* профіль об'єму: об'єм свічки розкладаємо рівномірно по її діапазону */
-    _profile(f, i) {
-      let lo = Infinity, hi = -Infinity;
-      for (let j = f; j <= i; j++) { lo = min(lo, this.c[j].l); hi = max(hi, this.c[j].h); }
-      const N = 60, step = (hi - lo) / N || 1, bins = new Float64Array(N);
-      for (let j = f; j <= i; j++) {
-        const c = this.c[j], s = max(0, min(N - 1, ((c.l - lo) / step) | 0)), e = max(s, min(N - 1, ((c.h - lo) / step) | 0));
-        const v = (c.v || 1) / (e - s + 1);
-        for (let b = s; b <= e; b++) bins[b] += v;
-      }
-      let sum = 0, pk = 0;
-      for (let b = 0; b < N; b++) { sum += bins[b]; if (bins[b] > bins[pk]) pk = b; }
-      const avg = sum / N || 1;
-      return {
-        poc: { p: lo + (pk + 0.5) * step, vol: bins[pk] / avg },
-        at: (p, tol) => {
-          const s = max(0, ((p - tol - lo) / step) | 0), e = min(N - 1, ((p + tol - lo) / step) | 0);
-          let m = 0;
-          for (let b = s; b <= e; b++) m = max(m, bins[b]);
-          return m / avg;
-        },
-      };
     }
 
     /* усі чесні лінії одного боку: через два кінчики тіней, і жодна свічка після першого дотику не вилазить за лінію */
@@ -638,14 +612,15 @@ const module = undefined;
   if (window.__pocketMarkup) return;
 
   const { Engine, lineAt } = window.PMEngine || PMEngine;
-  const VERSION = '1.2.0';
+  const VERSION = '1.3.0';
 
   /* ---------- налаштування ---------- */
 
-  const DEF = { on: true, fvg: true, ob: true, levels: true, channel: true, structure: false, patterns: 'all', shapes: false, signals: true, exp: 0, minPower: 1 };
+  const DEF = { on: true, fvg: true, ob: true, levels: true, channel: true, structure: false, patterns: 'all', shapes: false, signals: true, sound: true, exp: 'auto', minPower: 1 };
   const KEY = 'pocket-markup-2';
   let cfg = Object.assign({}, DEF);
   try { Object.assign(cfg, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { /* приватний режим */ }
+  if (cfg.exp === 0 && !cfg.expSet) cfg.exp = 'auto'; // раніше за замовчуванням була «1 свеча»
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) { /* приватний режим */ } };
 
   const C = {
@@ -731,12 +706,6 @@ const module = undefined;
 
   /* ---------- дані: тики графіка -> свічки -> рушій ---------- */
 
-  const volumeMap = (pm) => {
-    const m = new Map();
-    for (const v of pm.volumes || []) m.set(v.time, v.value);
-    return m;
-  };
-
   function sync() {
     const { plot, comp } = chart;
     const pm = plot.pointsManager;
@@ -753,7 +722,7 @@ const module = undefined;
     const broken = !feed || feed.key !== key || feed.t0 !== pts[0].time || !pts[feed.idx] || Math.floor(pts[feed.idx].time / P) * P !== feed.open;
     if (broken) {
       if (!feed || feed.key !== key) { liveLog = []; banner = null; }
-      rebuild(pts, P, key, volumeMap(pm));
+      rebuild(pts, P, key);
       return feed;
     }
     if (feed.n === n && feed.lastV === lastPt.value && feed.lastT === lastPt.time) return feed;
@@ -764,10 +733,7 @@ const module = undefined;
     for (let j = feed.idx; j < n; j++) {
       const o = Math.floor(pts[j].time / P) * P;
       if (o !== feed.open) {
-        const done = bar(pts, start, j, feed.open);
-        const v = (pm.volumes || []).find((x) => x.time === feed.open);
-        done.v = v ? v.value : done.v;
-        eng.push(done);
+        eng.push(bar(pts, start, j, feed.open));
         start = j; feed.open = o; feed.idx = j;
       }
     }
@@ -784,38 +750,28 @@ const module = undefined;
   }
 
   function bar(pts, a, b, t) {
-    const c = { t, o: pts[a].value, h: -Infinity, l: Infinity, c: pts[b - 1].value, v: 0, n: b - a };
-    let prev = null;
+    const c = { t, o: pts[a].value, h: -Infinity, l: Infinity, c: pts[b - 1].value };
     for (let j = a; j < b; j++) {
       const x = pts[j].value;
       if (x > c.h) c.h = x;
       if (x < c.l) c.l = x;
-      if (x !== prev) c.v++;
-      prev = x;
     }
     return c;
   }
 
-  function rebuild(pts, P, key, vol) {
+  function rebuild(pts, P, key) {
     eng = new Engine();
     let a = 0, open = Math.floor(pts[0].time / P) * P, first = true;
     for (let j = 1; j <= pts.length; j++) {
       const o = j < pts.length ? Math.floor(pts[j].time / P) * P : null;
       if (o === open) continue;
       if (o === null) break;
-      const c = bar(pts, a, j, open);
-      if (vol.has(open)) c.v = vol.get(open);
-      if (!first) eng.push(c); // найперша свічка може бути обрізана
+      if (!first) eng.push(bar(pts, a, j, open)); // найперша свічка може бути обрізана
       first = false;
       a = j; open = o;
     }
     const last = pts[pts.length - 1];
     feed = { key, P, t0: pts[0].time, idx: a, open, n: pts.length, lastV: last.value, lastT: last.time, price: last.value, seen: performance.now(), form: bar(pts, a, pts.length, open) };
-    // сигнали, які вже були показані наживо, мають пріоритет над перерахованими
-    for (const s of liveLog) {
-      const k = eng.signals.findIndex((q) => q.t <= s.t && s.t < q.t + P);
-      if (k >= 0) { s.i = eng.signals[k].i; s.zone = eng.signals[k].zone; eng.signals[k] = s; }
-    }
     feed.forming = formingNow();
     settle(pts);
     dirty = true;
@@ -824,17 +780,49 @@ const module = undefined;
   /* щойно відкрита свічка завжди схожа на харамі чи доджі, тому чекаємо 40% її часу */
   const formingNow = () => (feed.lastT - feed.open >= feed.P * 0.4 ? eng.forming(feed.form) : null);
 
-  /* ---------- сигнали та чесна статистика ---------- */
+  /* ---------- час угоди та виплата з панелі платформи ---------- */
+
+  /* «00:03:00» чи «3:00»; для годинника «18:44» означає години й хвилини */
+  const secs = (t, clock) => {
+    const m = /(\d{1,2}):(\d\d)(?::(\d\d))?/.exec(t || '');
+    if (!m) return null;
+    const a = +m[1], b = +m[2];
+    return m[3] === undefined ? (clock ? a * 3600 + b * 60 : a * 60 + b) : a * 3600 + b * 60 + +m[3];
+  };
+  const text = (q) => { const e = document.querySelector(q); return e ? e.textContent : ''; };
+  let panel = { exp: null, payout: null }, panelAt = -1e9;
+  function readPanel() {
+    if (performance.now() - panelAt < 500) return panel;
+    panelAt = performance.now();
+    // другий режим платформи: замість тривалості стоїть час закриття, тоді поруч написано UTC
+    const clock = /UTC/.test(text('.block--expiration-inputs'));
+    let exp = secs(text('.block--expiration-inputs .value__val'), clock);
+    if (exp !== null && clock) {
+      const now = secs(text('.current-time__time'), true);
+      exp = now === null ? null : (exp - now + 86400) % 86400;
+    }
+    const pay = /(\d{1,3})%/.exec(text('.payout__text-p'));
+    panel = { exp: exp >= 3 ? exp : null, payout: pay ? +pay[1] : null };
+    return panel;
+  }
+  const expiry = (P) => (cfg.exp === 'auto' ? readPanel().exp || P : +cfg.exp || P);
+
+  /* ---------- сигнали та журнал ---------- */
 
   let banner = null;
 
-  const expiry = () => cfg.exp || (feed ? feed.P : 60);
+  /* Журнал: тільки сигнали, показані наживо, з ціною в момент показу. На історії точну ціну входу не дізнатись. */
+  const LOG = 'pocket-markup-log';
+  let journal = [];
+  try { journal = JSON.parse(localStorage.getItem(LOG) || '[]'); if (!Array.isArray(journal)) journal = []; } catch (e) { journal = []; }
+  const saveLog = () => { try { localStorage.setItem(LOG, JSON.stringify(journal)); } catch (e) { /* приватний режим */ } };
 
   function onSignal(s, P) {
-    s.exp = cfg.exp || P;
+    if (!cfg.signals || s.power < cfg.minPower) return;
+    s.exp = expiry(P);
     liveLog.push(s);
-    if (s.power >= cfg.minPower) banner = s;
-    if (navigator.vibrate) navigator.vibrate(60);
+    banner = s;
+    beep(s.dir);
   }
 
   const idxAt = (pts, t) => {
@@ -843,35 +831,43 @@ const module = undefined;
     return a - 1;
   };
 
-  /* Результат кожного сигналу: ціна через час експірації проти ціни входу. */
+  /* Результат: ціна через час угоди проти ціни в момент сигналу. */
   function settle(pts) {
-    const P = feed.P, e = expiry(), c = eng.c;
-    let win = 0, loss = 0;
-    for (const s of eng.signals) {
-      if (s.res !== undefined && s.resE === (s.live ? s.exp : e)) { /* вже пораховано */ } else {
-        s.res = undefined;
-        const E = s.live ? s.exp : e;
-        let out = null;
-        if (s.live) {
-          if (feed.lastT >= s.t + E) out = pts[idxAt(pts, s.t + E)].value;
-        } else if (c[s.i] && c[s.i].n > 8) {
-          // є справжні тики: шукаємо момент дотику і ціну рівно через E секунд
-          const f = idxAt(pts, c[s.i].t - 0.001) + 1;
-          let k = f;
-          while (k < pts.length && pts[k].time < c[s.i].t + P && (s.dir > 0 ? pts[k].value > s.price : pts[k].value < s.price)) k++;
-          const x = pts[k];
-          if (x && feed.lastT >= x.time + E) { s.price = x.value; out = pts[idxAt(pts, x.time + E)].value; }
-        } else if (E % P === 0) {
-          const k = s.i + E / P;
-          if (c[k]) out = c[k].c;
-        }
-        if (out !== null) { s.res = Math.sign((out - s.price) * s.dir); s.resE = E; }
-      }
-      if (s.power < cfg.minPower) continue;
-      if (s.res > 0) win++;
-      if (s.res < 0) loss++;
+    const due = liveLog.filter((s) => feed.lastT >= s.t + s.exp);
+    if (!due.length) return;
+    liveLog = liveLog.filter((s) => !due.includes(s));
+    for (const s of due) {
+      const end = s.t + s.exp;
+      const x = pts[idxAt(pts, end)];
+      if (!x || end - x.time > 3) continue; // був обрив зв'язку: справжньої ціни закриття не знаємо
+      journal.push({ t: Math.round(s.t), a: feed.key, d: s.dir, e: s.exp, p: s.power, r: Math.sign((x.value - s.price) * s.dir) });
+      if (journal.length > 1000) journal = journal.slice(-1000);
+      saveLog();
     }
-    feed.stat = { win, loss };
+  }
+
+  /* ---------- звук ---------- */
+
+  let audio = null;
+  const unlock = () => { // Safari дозволяє звук лише після дотику до екрана
+    try {
+      const A = window.AudioContext || window.webkitAudioContext;
+      if (!A || !cfg.sound) return;
+      audio = audio || new A();
+      if (audio.state !== 'running') audio.resume();
+    } catch (e) { /* без звуку */ }
+  };
+  for (const t of ['touchend', 'click']) document.addEventListener(t, unlock, { capture: true, passive: true });
+
+  /* два тони: вгору — підвищення, вниз — зниження */
+  function beep(dir) {
+    if (!cfg.sound || !audio || audio.state !== 'running') return;
+    (dir > 0 ? [620, 930] : [930, 620]).forEach((hz, k) => {
+      const o = audio.createOscillator(), v = audio.createGain(), t = audio.currentTime + k * 0.16;
+      o.type = 'sine'; o.frequency.value = hz;
+      v.gain.setValueAtTime(0.0001, t); v.gain.exponentialRampToValueAtTime(0.25, t + 0.02); v.gain.exponentialRampToValueAtTime(0.0001, t + 0.15);
+      o.connect(v); v.connect(audio.destination); o.start(t); o.stop(t + 0.16);
+    });
   }
 
   /* ---------- кадр ---------- */
@@ -881,6 +877,7 @@ const module = undefined;
     try { draw(); } catch (e) { if (!frame.err) { frame.err = e; console.warn('[pocket-markup]', e); } }
   }
 
+  let srv = 0, srvAt = 0;
   function draw() {
     const { plot, canvas } = chart;
     const w = parseFloat(canvas.style.width) || canvas.clientWidth, h = parseFloat(canvas.style.height) || canvas.clientHeight;
@@ -897,14 +894,16 @@ const module = undefined;
     const left = banner && feed ? Math.ceil(banner.t + banner.exp - now) : 0;
     // «входити зараз» показуємо лише перші секунди після дотику, далі лишається тільки лінія входу
     const fresh = left > 0 && now - banner.t < Math.min(30, Math.max(5, feed.P * 0.1));
-    const s = f ? `${plot.shift}|${plot.secondWidth}|${el.minVal}|${el.maxVal}|${el.height}|${el.bottomMarginPixels}|${left > 0}|${fresh}` : `off${note}`;
+    if (plot.currentServerTime !== srv) { srv = plot.currentServerTime; srvAt = performance.now(); }
+    const stale = !!f && performance.now() - Math.max(f.seen, srvAt) > STALE;
+    const s = f ? `${stale}|${plot.shift}|${plot.secondWidth}|${el.minVal}|${el.maxVal}|${el.height}|${el.bottomMarginPixels}|${left > 0}|${fresh}` : `off${note}`;
     if (!dirty && s === sig) return;
     sig = s; dirty = false;
 
     const t0 = performance.now();
     g.setTransform(DPR, 0, 0, DPR, 0, 0);
     g.clearRect(0, 0, W, H);
-    updateChip(f, fresh);
+    updateChip(f, fresh, stale);
     if (!f) return;
 
     const P = f.P, c = eng.c, n = c.length;
@@ -929,7 +928,7 @@ const module = undefined;
     g.save();
     g.beginPath(); g.rect(0, 0, W, floor); g.clip();
     g.font = FONT; g.textBaseline = 'middle';
-    const entry = cfg.signals && left > 0 ? placeEntry(view, taken, fresh) : null;
+    const entry = cfg.signals && left > 0 && !stale ? placeEntry(view, taken, fresh) : null;
     if (cfg.channel) drawChannel(view);
     const levels = cfg.levels ? drawLevels(view) : [];
     const zones = drawZones(view);
@@ -955,7 +954,14 @@ const module = undefined;
         return { x: q.left - o.left - 3, y: q.top - o.top - 2, w: q.width + 6, h: q.height + 4 };
       }).filter((q) => q.w > 6 && q.y < H && q.y + q.h > 0);
     }
-    return held.slice();
+    const out = held.slice(), { core, minMaxElement: m } = chart.plot;
+    for (const id of m && core.dynamicGraphicsIndex ? [m.maxElementId, m.minElementId] : []) { // ціна максимуму й мінімуму на самому графіку
+      const e = (core.dynamicGraphicsIndex[id] || {}).graphics;
+      if (!e || !e.visible || typeof e.getBounds !== 'function') continue;
+      const q = e.getBounds();
+      if (q.width > 10 && q.width < 140 && q.height < 40) out.push({ x: q.x - 2, y: q.y - 2, w: q.width + 4, h: q.height + 4 });
+    }
+    return out;
   }
 
   /* ---------- примітиви ---------- */
@@ -1174,7 +1180,8 @@ const module = undefined;
   function placeEntry(v, taken, fresh) {
     const s = banner, y = v.Y(s.price), e = { s, y, x: v.X(s.t), R: v.R };
     if (!fresh) return e;
-    e.text = `${s.dir > 0 ? 'ВВЕРХ ↑' : 'ВНИЗ ↓'} ${fmt(s.exp)}`;
+    const pay = readPanel().payout; // за низької виплати треба вгадувати значно частіше, тож про це варто знати до входу
+    e.text = `${s.dir > 0 ? 'ВВЕРХ ↑' : 'ВНИЗ ↓'} ${fmt(s.exp)}${pay && pay < 80 ? ` · выплата ${pay}%` : ''}`;
     g.font = FONT_B;
     const w = g.measureText(e.text).width + 16, h = 24;
     e.r = { x: Math.max(4, Math.min(v.nowX + 10, W - w - 4)), y: Math.max(4, Math.min(v.floor - h - 4, s.dir > 0 ? y + 10 : y - 10 - h)), w, h };
@@ -1214,10 +1221,12 @@ const module = undefined;
   const ICON = '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5 2v3M5 12v4M13 2v4M13 13v3"/><rect x="3" y="5" width="4" height="7" rx="1"/><rect x="11" y="6" width="4" height="7" rx="1"/></svg>';
 
   /* кругла кнопка без тексту: сіра — чекаємо, жовта стрілка — ціна біля зони, зелена чи червона — дотик */
-  function updateChip(f, fresh) {
+  const STALE = 10000; // стоять і ціна, і час сервера: обрив зв'язку, а не тихий ринок
+  function updateChip(f, fresh, stale) {
     if (!chip) return;
     let text = '', col = C.muted, big = false;
     if (cfg.on && !f) text = note;
+    else if (cfg.on && stale) { text = 'Нет новых цен'; col = C.down; }
     else if (cfg.on && cfg.signals) {
       const nx = fresh ? null : eng.next(f.price), dir = fresh ? banner.dir : nx && nx.atr < 0.5 ? nx.zone.dir : 0;
       if (dir) { text = dir > 0 ? '↑' : '↓'; big = true; col = !fresh ? C.level : dir > 0 ? C.up : C.down; }
@@ -1241,7 +1250,8 @@ const module = undefined;
 
   function renderSheet() {
     const root = sheet.shadowRoot || sheet.attachShadow({ mode: 'open' });
-    const st = (feed && feed.stat) || { win: 0, loss: 0 }, all = st.win + st.loss;
+    const win = journal.filter((x) => x.r > 0).length, all = win + journal.filter((x) => x.r < 0).length;
+    const pay = readPanel().payout, even = pay ? 10000 / (100 + pay) : null, one = (x) => x.toFixed(1).replace('.', ',');
     const sw = (k, t) => `<label class="row"><b>${t}</b><input type="checkbox" data-k="${k}" ${cfg[k] ? 'checked' : ''}></label>`;
     const seg = (k, arr) => `<div class="seg">${arr.map(([v, t]) => `<button type="button" data-s="${k}" data-v="${v}" class="${String(cfg[k]) === String(v) ? 'on' : ''}">${t}</button>`).join('')}</div>`;
     root.innerHTML = `<style>
@@ -1259,7 +1269,7 @@ const module = undefined;
       h3{font-size:13px;font-weight:600;color:#94a3ba;margin:16px 0 8px}
       .seg{display:flex;flex-wrap:wrap;gap:6px}.seg button{flex:1 0 auto;font-size:14px;padding:0 11px}
       .seg .on{background:#e9eef7;color:#141926;font-weight:700}
-      .stat{background:#1b2232;border-radius:12px;padding:12px;margin-top:16px;font-size:13.5px;color:#b8c4d6}
+      .stat b{display:block;color:#e9eef7;font-size:15px;margin-bottom:4px}.reset{display:block;margin-top:10px;font-size:14px}.stat{background:#1b2232;border-radius:12px;padding:12px;margin-top:16px;font-size:13.5px;color:#b8c4d6}
       :focus-visible{outline:2px solid #7cb7ff;outline-offset:2px}
       @media (prefers-reduced-motion:reduce){*{transition:none!important}}
     </style>
@@ -1272,19 +1282,22 @@ const module = undefined;
       ${sw('levels', 'Поддержка и сопротивление')}
       ${sw('channel', 'Трендовый канал')}
       ${sw('signals', 'Сигнал при касании зоны')}
+      ${sw('sound', 'Звук сигнала')}
       ${sw('shapes', 'Фигуры')}
       ${sw('structure', 'Структура: HH, HL, BOS')}
       <h3>Свечные паттерны</h3>${seg('patterns', [['all', 'Все'], ['zone', 'От зон и уровней'], ['off', 'Нет']])}
-      <h3>Время сделки</h3>${seg('exp', [[0, '1 свеча'], [60, '1 мин'], [180, '3 мин'], [300, '5 мин'], [600, '10 мин'], [900, '15 мин']])}
+      <h3>Время сделки</h3>${seg('exp', [['auto', 'Как в Auto-close'], [0, '1 свеча'], [60, '1 мин'], [180, '3 мин'], [300, '5 мин'], [600, '10 мин'], [900, '15 мин']])}
       <h3>Сигналы</h3>${seg('minPower', [[1, 'Все'], [2, 'Сильные'], [3, 'Самые сильные']])}
-      <div class="stat">${all ? `На этом графике удачных ${Math.round((st.win / all) * 100)}% (${st.win} из ${all}).` : 'На этом графике сигналов ещё не было.'} В ноль выходишь от 52,1%. На истории M5 все сигналы дали 46–49%: это не гарантия.</div>
+      <div class="stat"><b>${all ? `Твои живые сигналы: ${win} из ${all} (${Math.round((win / all) * 100)}%)` : 'Живых сигналов пока нет'}</b>${even ? `При выплате ${pay}% в ноль выходишь от ${one(even)}%. ` : ''}${all && all < 100 ? 'До 100 сигналов процент случайный. ' : ''}На истории сигналы дают около 50%, как монета: смотри на разметку, а не только на стрелку.${all ? '<button type="button" class="reset">Очистить статистику</button>' : ''}</div>
     </div>`;
-    const redo = () => { save(); dirty = true; if (feed && chart) { for (const s of eng.signals) if (!s.live) s.res = undefined; settle(chart.plot.pointsManager.points); } };
+    const redo = () => { save(); dirty = true; };
     root.querySelector('.bg').onclick = root.querySelector('.x').onclick = toggleSheet;
     root.querySelectorAll('input').forEach((i) => { i.onchange = () => { cfg[i.dataset.k] = i.checked; redo(); }; });
+    const rs = root.querySelector('.reset');
+    if (rs) rs.onclick = () => { journal = []; saveLog(); renderSheet(); };
     root.querySelectorAll('[data-s]').forEach((b) => {
       b.onclick = () => {
-        const v = b.dataset.v; cfg[b.dataset.s] = isNaN(v) ? v : +v; redo();
+        const v = b.dataset.v; cfg[b.dataset.s] = isNaN(v) ? v : +v; if (b.dataset.s === 'exp') cfg.expSet = true; redo();
         const y = root.querySelector('.card').scrollTop; renderSheet(); root.querySelector('.card').scrollTop = y;
       };
     });
@@ -1294,7 +1307,7 @@ const module = undefined;
 
   window.__pocketMarkup = {
     version: VERSION,
-    get state() { return { chart, eng, feed, cfg, perf, banner, err: frame.err }; },
+    get state() { return { chart, eng, feed, cfg, perf, banner, journal, panel: readPanel(), audio: audio && audio.state, err: frame.err }; },
     redraw() { dirty = true; },
   };
   attach();

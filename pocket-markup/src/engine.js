@@ -17,7 +17,6 @@
     away: 0.5, // ціна має відійти від зони хоча б на стільки ATR, щоб повернення рахувалось
     impulse: 1.3, // імпульс, що ламає структуру, ATR
     touch: 0.12, // наскільки близько кінчик тіні має бути до лінії чи рівня, щоб це був дотик, ATR
-    lookback: 150, // вікно для профілю об'єму
     view: 60, // вікно для рівнів і каналу: стільки свічок видно на екрані телефона
   };
 
@@ -356,8 +355,7 @@
     _levels(i) {
       const from = max(0, i - this.o.view), a = this.atr[i], tol = this.o.touch * a;
       const ps = this.tips.filter((p) => p.i >= from).sort((x, y) => x.p - y.p);
-      const prof = this._profile(max(0, i - this.o.lookback), i), all = [];
-      this.poc = prof.poc;
+      const all = [];
       for (let x = 0; x < ps.length; x++) {
         const hit = [];
         for (let y = x; y < ps.length && ps[y].p - ps[x].p <= 2 * tol; y++) hit.push(ps[y]);
@@ -376,36 +374,12 @@
         const thick = 0.3 * a - (hi - lo), lows = hit.filter((t) => t.k < 0).length * 2 >= hit.length;
         if (thick > 0) { if (lows) hi += thick; else lo -= thick; }
         const p = (lo + hi) / 2;
-        all.push({ p, lo, hi, n: hit.length, cross, first, t0: this.c[first].t, lastI, tips: hit, vol: prof.at(p, tol) });
+        all.push({ p, lo, hi, n: hit.length, cross, first, t0: this.c[first].t, lastI, tips: hit });
       }
       // з рівнів, що накладаються, лишаємо той, де дотиків більше
       all.sort((x, y) => y.n - y.cross - (x.n - x.cross) || y.lastI - x.lastI);
       this.levels = [];
       for (const l of all) if (!this.levels.some((q) => l.lo <= q.hi && q.lo <= l.hi)) this.levels.push(l);
-    }
-
-    /* профіль об'єму: об'єм свічки розкладаємо рівномірно по її діапазону */
-    _profile(f, i) {
-      let lo = Infinity, hi = -Infinity;
-      for (let j = f; j <= i; j++) { lo = min(lo, this.c[j].l); hi = max(hi, this.c[j].h); }
-      const N = 60, step = (hi - lo) / N || 1, bins = new Float64Array(N);
-      for (let j = f; j <= i; j++) {
-        const c = this.c[j], s = max(0, min(N - 1, ((c.l - lo) / step) | 0)), e = max(s, min(N - 1, ((c.h - lo) / step) | 0));
-        const v = (c.v || 1) / (e - s + 1);
-        for (let b = s; b <= e; b++) bins[b] += v;
-      }
-      let sum = 0, pk = 0;
-      for (let b = 0; b < N; b++) { sum += bins[b]; if (bins[b] > bins[pk]) pk = b; }
-      const avg = sum / N || 1;
-      return {
-        poc: { p: lo + (pk + 0.5) * step, vol: bins[pk] / avg },
-        at: (p, tol) => {
-          const s = max(0, ((p - tol - lo) / step) | 0), e = min(N - 1, ((p + tol - lo) / step) | 0);
-          let m = 0;
-          for (let b = s; b <= e; b++) m = max(m, bins[b]);
-          return m / avg;
-        },
-      };
     }
 
     /* усі чесні лінії одного боку: через два кінчики тіней, і жодна свічка після першого дотику не вилазить за лінію */
