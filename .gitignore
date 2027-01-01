@@ -1,0 +1,9 @@
+node_modules/
+.wrangler/
+# Downloaded quotes: large and always downloadable again
+data/
+# Secrets never go to this repository: it is public
+.env
+.env.*
+.dev.vars
+*.har
