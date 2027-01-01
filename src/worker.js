@@ -32,9 +32,20 @@ export class QuoteHub extends DurableObject {
 
   constructor(ctx, env) {
     super(ctx, env);
+    // The free plan limits outgoing requests. Should they ever run out, a fresh start of this object brings new ones:
+    // everything worth keeping is in the storage, and the next alarm is already set.
+    const counted = call => async (...args) => {
+      try {
+        return await call(...args);
+      } catch (error) {
+        if (/too many subrequests/i.test(error.message)) ctx.abort(error.message);
+        throw error;
+      }
+    };
     this.#bot = new Bot({
       sql: ctx.storage.sql,
-      openSocket: openWorkerSocket,
+      openSocket: counted(openWorkerSocket),
+      fetch: counted((...args) => fetch(...args)),
       secrets: env,
       onAssets: () => this.#showMarket(),
       onTicks: (symbol, ticks) => this.#show({ type: 'ticks', symbol, ticks, sentAt: Date.now() }, symbol),

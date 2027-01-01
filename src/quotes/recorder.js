@@ -105,6 +105,14 @@ export class Recorder {
     return (await Promise.all(parts)).flat();
   }
 
+  /** The record since `from` as far as it has no hole: { ticks, from, until }. */
+  recorded(symbol, from) {
+    const saved = this.#savedBlocks(symbol);
+    let until = Math.floor(from / BLOCK_MS) * BLOCK_MS;
+    while (saved.has(until)) until += BLOCK_MS;
+    return { ticks: until > from ? this.#archive.ticks(symbol, from, until) : [], from, until };
+  }
+
   /** Since when the record has every half-hour up to the one with the moment `t`, within the last day. */
   unbrokenSince(symbol, t) {
     const saved = this.#savedBlocks(symbol);

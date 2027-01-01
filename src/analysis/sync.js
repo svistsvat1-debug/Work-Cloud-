@@ -5,6 +5,9 @@
 // equally likely, and a return that would fall on the weekend comes exactly two days later. So the longer a pair goes
 // without a return, the more likely one is in the next hours, and its direction is known: toward the real price.
 
+import { buildCandles, candleStart } from '../quotes/candles.js';
+import { MAX_STEP_MS } from '../quotes/ticks.js';
+
 const MINUTE = 60_000;
 const DAY = 86_400_000;
 const WEEK = 7 * DAY;
@@ -15,10 +18,12 @@ const WEEK_START = 4 * DAY - 2 * 3_600_000; // trading weeks begin on Sunday at 
 
 /** A walk cannot last longer than that: twelve days and the weekend. */
 export const LONGEST = LATEST + PAUSE;
-/** How many times a candle must exceed an ordinary one to be a return. Ordinary candles never get there. */
-const JUMP = 6;
-/** A return shorter than this many ordinary minutes cannot be seen, so it could have been missed. */
-const BLIND = 6;
+/**
+ * How many ordinary minutes a move must measure to be a return. A return happens within a single tick, and among ten
+ * million ordinary ticks none moved the price by a whole minute. A candle hides everything that is not much larger than itself.
+ * What is smaller could have been missed, so the time spent that close to the real price is counted: see `near`.
+ */
+const JUMP = { tick: 1.2, candle: 6 };
 
 /** Share of the possible moments of the next return that lie between `from` and `to`, for a walk that began at `last`. */
 export function share(last, from, to) {
@@ -57,11 +62,11 @@ export function findReturns(candles, { periodMs = MINUTE, usual = null } = {}) {
   const typical = usual ?? usualMove(candles);
   for (let i = 1; i < candles.length; i++) {
     const move = Math.abs(Math.log(candles[i].c / candles[i - 1].c));
-    if (!(move > JUMP * typical * (usual ? 1 : 0.3))) continue;
+    if (!(move > JUMP.candle * typical * (usual ? 1 : 0.3))) continue;
     const pause = Math.sqrt(Math.max(1, (candles[i].t - candles[i - 1].t) / periodMs)); // a missing hour moves the price more
     const from = Math.max(0, Math.min(i - 96, candles.length - 192));
     const size = move / ((usual ?? DEVIATION * median(moves.slice(from, from + 192))) * pause);
-    if (!(size > JUMP)) continue;
+    if (!(size > JUMP.candle)) continue;
     const last = found.at(-1);
     if (last && candles[i].t - last.t <= 2 * periodMs) { // one return, seen from both sides of a candle border
       if (size > last.size) Object.assign(last, { t: candles[i].t, size });
@@ -73,6 +78,21 @@ export function findReturns(candles, { periodMs = MINUTE, usual = null } = {}) {
   return found;
 }
 
+/**
+ * Minutes built from ticks. Each tells its largest single tick: `jump`, as a share of the price, and `landed`, the price
+ * right after it. A minute with a hole in the quotes has neither: nobody knows what happened inside the hole.
+ * @param {[number, number][]} ticks ordered
+ */
+export function minutesOf(ticks, range) {
+  const largest = new Map();
+  for (let i = 1; i < ticks.length; i++) {
+    const minute = candleStart(ticks[i][0], MINUTE), known = largest.get(minute);
+    const jump = ticks[i][0] - ticks[i - 1][0] > MAX_STEP_MS ? NaN : Math.abs(Math.log(ticks[i][1] / ticks[i - 1][1]));
+    if (!known || jump > known.jump || Number.isNaN(jump)) largest.set(minute, { jump, landed: ticks[i][1] });
+  }
+  return buildCandles(ticks, MINUTE, range).closed.map(candle => ({ ...candle, ...largest.get(candle.t) }));
+}
+
 /** Standard deviation of an ordinary candle (as a share of the price), estimated so that a few huge ones do not disturb it. */
 export const usualMove = candles => DEVIATION * median(Float64Array.from(candles, ({ o, c }) => Math.abs(Math.log(c / o))));
 
@@ -82,7 +102,8 @@ const median = values => values.sort()[values.length >> 1];
 /**
  * Follows one walk through new candles of a minute and returns its state afterwards.
  * @param {object | null} walk { last, price, near, move, until, close }; last is null while no return has been seen yet
- * @param {object[]} candles closed minutes in order; the ones before walk.until only show what an ordinary move is
+ * @param {object[]} candles closed minutes in order, with `jump` if they come from minutesOf(); the ones before walk.until
+ *   only show what an ordinary move is
  * @param {(t: number) => number | null} realPrice what the pair costs in the real market, null when it does not exist there
  * @returns {{ walk: object, returns: object[] }}
  */
@@ -91,18 +112,22 @@ export function follow(walk, candles, realPrice = () => null) {
   const enough = candles.length >= 150;
   const next = { last: null, price: null, near: 0, move: 0, close: null, ...walk };
   if (enough || !next.move) next.move = usualMove(candles.slice(-1440));
-  const returns = findReturns(candles, { usual: enough ? null : next.move }).filter(({ t }) => t >= since);
-  let upcoming = 0;
-  for (const { t, c } of candles) {
-    if (t < since) continue;
-    if (returns[upcoming]?.t === t) {
-      Object.assign(next, { last: t + MINUTE / 2, price: returns[upcoming++].price, near: 0 });
-    } else if (next.last !== null && t - next.last > SOONEST && Math.abs(Math.log((realPrice(t) ?? next.price) / c)) < BLIND * next.move) {
+  const seen = new Map(findReturns(candles, { usual: enough ? null : next.move }).map(found => [found.t, found]));
+  const returns = [];
+  candles.forEach(({ t, o, c, jump, landed }, i) => {
+    if (t < since) return;
+    const sure = jump >= 0; // every tick of this minute is known
+    const size = jump / next.move;
+    const found = sure ? size > JUMP.tick && { t, before: candles[i - 1]?.c ?? o, price: landed, size } : seen.get(t);
+    if (found) {
+      returns.push(found);
+      Object.assign(next, { last: t + MINUTE / 2, price: found.price, near: 0 });
+    } else if (next.last !== null && t - next.last > SOONEST && Math.abs(Math.log((realPrice(t) ?? next.price) / c)) < (sure ? JUMP.tick : JUMP.candle) * next.move) {
       next.near++;
     }
     next.until = t + MINUTE;
     next.close = c;
-  }
+  });
   return { walk: next, returns };
 }
 

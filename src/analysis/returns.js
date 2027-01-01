@@ -2,12 +2,13 @@
 // The state is carried on minute by minute and survives restarts; a gap is filled from the broker's history.
 
 import { PERIODS, downloadCandles } from '../quotes/history.js';
-import { LONGEST, follow, outlook, returnChance } from './sync.js';
+import { LONGEST, follow, minutesOf, outlook, returnChance, usualMove } from './sync.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const LOOK_BACK = 200; // earlier minutes that show what an ordinary move of the pair is
+const NO_TICKS = 70 * MINUTE; // after this time without ticks the walk is carried on by candles, which see less
 const PAGE = 150; // candles in one answer of the broker
 const SHORTEST_EXPIRY = 4 * 3600; // a return is rare: only pairs with options of four hours are worth following
 const HEALTH_DAYS = 9;
@@ -41,19 +42,21 @@ export class ReturnWatch {
   }
 
   /** Every minute, right after the quotes have been refreshed: carries the walks on as far as the quotes at hand allow. */
-  update(symbols = this.#pairs().map(({ symbol }) => symbol)) {
+  update() { this.#carryAllOn(this.#pairs().map(({ symbol }) => symbol)); }
+
+  /** @param {object} [more] ticks of the time before those at hand: { ticks, from, until } */
+  #carryAllOn(symbols, more = null) {
     let expected = 0, seen = 0;
     for (const symbol of symbols) {
       const before = this.#walks.get(symbol);
       if (!before) continue;
-      const memory = this.#feed.candles(symbol, PERIODS.m1).closed;
-      const stored = memory[0]?.t <= before.until ? null : this.#recorder.storedCandles(symbol, PERIODS.m1, before.until);
-      let returns = 0;
-      for (const candles of [stored?.candles ?? [], memory]) {
-        const walk = this.#walks.get(symbol);
-        if (!(candles[0]?.t <= walk.until) || !(candles.at(-1).t >= walk.until)) continue;
-        returns += this.#carryOn(symbol, candles.filter(({ t }) => t >= walk.until - LOOK_BACK * MINUTE));
+      const since = () => this.#walks.get(symbol).until - MINUTE;
+      let returns = more ? this.#goThrough(symbol, more) : 0;
+      returns += this.#goThrough(symbol, this.#feed.memory(symbol, since()));
+      if (this.#walks.get(symbol).until === before.until) {
+        returns += this.#goThrough(symbol, this.#recorder.recorded(symbol, since())) + this.#goThrough(symbol, this.#feed.memory(symbol, since()));
       }
+      if (this.#now() - this.#walks.get(symbol).until > NO_TICKS) returns += this.#goThroughCandles(symbol);
       const { until } = this.#walks.get(symbol);
       if (until === before.until || before.last === null) continue;
       expected += returnChance(before, before.until, until - before.until);
@@ -101,10 +104,12 @@ export class ReturnWatch {
     return { ...view, back: view.back * this.#factor, chance: 0.5 + (view.chance - 0.5) * this.#factor, last: walk.last, until: walk.until, price: walk.close, real };
   }
 
-  /** Brings one pair up to this second, so that a return of a moment ago cannot be overlooked. */
+  /** Brings one pair up to this minute, so that a return of a moment ago cannot be overlooked. */
   async refresh(symbol) {
     await this.#feed.refresh(symbol);
-    this.update([symbol]);
+    const since = (this.#walks.get(symbol)?.until ?? Infinity) - MINUTE, { from } = this.#feed.memory(symbol);
+    const more = from > since && since < Infinity ? { ticks: await this.#recorder.ticks(symbol, since, from + MINUTE), from: since, until: from + MINUTE } : null;
+    this.#carryAllOn([symbol], more);
   }
 
   /** The state of a pair's walk, and its returns on record, the newest first. */
@@ -131,6 +136,20 @@ export class ReturnWatch {
 
   #pairs() { return this.#feed.active().filter(asset => asset.otc && asset.expiries.at(-1) >= SHORTEST_EXPIRY); }
 
+  /** Carries the walk on by ticks, if they begin before it ends. Returns how many returns there were. */
+  #goThrough(symbol, { ticks, from, until }) {
+    const known = this.#walks.get(symbol).until;
+    if (from > known || until < known + MINUTE) return 0;
+    const minutes = minutesOf(ticks, { from: known, until });
+    return minutes.length ? this.#carryOn(symbol, minutes) : 0;
+  }
+
+  #goThroughCandles(symbol) {
+    const { until } = this.#walks.get(symbol);
+    const candles = this.#recorder.storedCandles(symbol, PERIODS.m1, until)?.candles;
+    return candles?.[0]?.t <= until && candles.at(-1).t >= until ? this.#carryOn(symbol, candles.filter(({ t }) => t >= until - LOOK_BACK * MINUTE)) : 0;
+  }
+
   #carryOn(symbol, candles) {
     const known = this.#walks.get(symbol) ?? null;
     const { walk, returns } = follow(known, candles, t => this.#realPrice(symbol, t) ?? null);
@@ -149,6 +168,8 @@ export class ReturnWatch {
     walk.saved = before?.saved ?? 0;
     if (!now && walk.until - walk.saved < 30 * MINUTE) return;
     walk.saved = walk.until;
+    const day = this.#recorder.storedCandles(symbol, PERIODS.m1)?.candles.slice(-1440) ?? [];
+    if (day.length >= LOOK_BACK) walk.move = usualMove(day); // an ordinary minute changes too, but slowly
     this.#sql.exec('INSERT OR REPLACE INTO walks VALUES (?, ?, ?, ?, ?, ?, ?)', symbol, walk.last, walk.price, walk.near, walk.move, walk.until, walk.close);
   }
 

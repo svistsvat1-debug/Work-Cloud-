@@ -12,6 +12,7 @@ const HOUR = 60 * MINUTE;
 const SHORTEST_RETURN = 1800; // seconds: shorter options give a return too little time
 const WORTH = 0.01; // a shorter option is taken when it promises almost as much as the best one
 const CANDLES = 1000;
+const CANDLES_AT_ONCE = 450; // for a pair whose candles are not stored yet: more of them would take half a minute
 
 /** What a stake of 1 brings on average. */
 export const expectedValue = (chance, payout) => chance * (1 + payout / 100) - 1;
@@ -49,7 +50,8 @@ export class Analyst {
     const { symbol } = asset;
     const { last } = this.#returns.walk(symbol);
     await this.#returns.refresh(symbol);
-    if (this.#returns.walk(symbol).last !== last || this.#now() - this.#feed.knownUntil(symbol) > MINUTE) return null;
+    const walk = this.#returns.walk(symbol);
+    if (walk.last !== last || this.#now() - walk.until > 2 * MINUTE) return null;
     return this.#bestReturn(this.#feed.assets.get(symbol), this.#now());
   }
 
@@ -115,7 +117,7 @@ export class Analyst {
   }
 
   #examine(asset) {
-    return examine(periodS => this.#recorder.candles(asset.symbol, periodS, Math.min(CANDLES, this.#recorder.atHand(asset.symbol, periodS) || CANDLES)), {
+    return examine(periodS => this.#recorder.candles(asset.symbol, periodS, Math.min(CANDLES, this.#recorder.atHand(asset.symbol, periodS) || CANDLES_AT_ONCE)), {
       now: this.#now(), expiries: asset.expiries, market: asset.otc ? 'otc' : 'real', memory: this.#memory,
     });
   }

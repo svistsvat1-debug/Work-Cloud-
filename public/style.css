@@ -18,10 +18,10 @@ h1, h2, p { margin: 0; }
 h1 { font-size: 20px; }
 h2 { font-size: 18px; }
 header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; margin-bottom: 16px; }
-#status, #tick, .note, footer, summary { color: var(--muted); font-size: 14px; }
-#status::before { content: "●"; margin-right: 6px; color: var(--muted); }
-#status.ok::before { color: var(--good); }
-#status.bad::before { content: "✕"; color: var(--bad); }
+header p, #tick, .note, footer, summary { color: var(--muted); font-size: 14px; }
+header p::before { content: "●"; margin-right: 6px; color: var(--muted); }
+header p.ok::before { color: var(--good); }
+header p.bad::before { content: "✕"; color: var(--bad); }
 main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
 section { background: var(--surface); border-radius: 12px; padding: 16px; }
 .title { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }

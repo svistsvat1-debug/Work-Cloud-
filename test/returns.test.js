@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LONGEST, findReturns, follow, outlook, returnChance, share } from '../src/analysis/sync.js';
+import { LONGEST, findReturns, follow, minutesOf, outlook, returnChance, share } from '../src/analysis/sync.js';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 const WEDNESDAY = Date.UTC(2027, 0, 6, 12);
@@ -79,4 +79,31 @@ test('прогноз: напрямок до справжньої ціни, йм�
   assert.ok(lonely.chance < view.chance);
   const close = outlook(walk, { now: WEDNESDAY, price: 1.0501, real: 1.05, duration: 4 * HOUR });
   assert.ok(close.chance < 0.52, 'поруч зі справжньою ціною стрибок нічого не дає');
+});
+
+test('на тіках видно й мале повернення, якого не видно на хвилинах', () => {
+  // Two ticks a second; an ordinary tick is a tenth of an ordinary minute. In the middle of the 300th minute the price jumps by two minutes.
+  let state = 7, price = 1;
+  const random = () => { state = (state * 48_271) % 2_147_483_647; return state / 2_147_483_647 - 0.5; };
+  const ticks = [];
+  for (let i = 0; i < 400 * 120; i++) {
+    price *= 1 + (random() + random() + random()) * 0.0001;
+    if (i === 300 * 120 + 60) price *= 1 + 2 * 0.00055;
+    ticks.push([WEDNESDAY + i * 500, price]);
+  }
+  const minutes = minutesOf(ticks, { from: WEDNESDAY, until: WEDNESDAY + 400 * MINUTE });
+  assert.equal(minutes.length, 400);
+  const jumpAt = WEDNESDAY + 300 * MINUTE;
+  const byTicks = follow(null, minutes), byCandles = follow(null, minutes.map(({ t, o, h, l, c }) => ({ t, o, h, l, c })));
+  assert.deepEqual(byTicks.returns.map(({ t }) => t), [jumpAt]);
+  assert.equal(byTicks.walk.price, ticks[300 * 120 + 60][1], 'опора – ціна одразу після стрибка');
+  assert.deepEqual(byCandles.returns, []);
+  // A hole in the quotes: what happened inside it is not known, so the minute is judged as a candle.
+  const holed = minutesOf(ticks.filter(([t]) => t < jumpAt || t > jumpAt + 40_000), { from: WEDNESDAY, until: WEDNESDAY + 400 * MINUTE });
+  assert.ok(Number.isNaN(holed[300].jump));
+  assert.deepEqual(follow(null, holed).returns, []);
+  // The closer the price may come to the real one unnoticed, the less is known: with ticks five times less.
+  const walk = { last: WEDNESDAY - 5 * DAY, price: 1, near: 0, move: 0.00055, until: WEDNESDAY, close: 1 };
+  const spent = candles => follow(walk, candles, () => 1.0011).walk.near;
+  assert.ok(spent(minutes.slice(0, 250)) < spent(minutes.slice(0, 250).map(({ jump, ...candle }) => candle)) / 2);
 });

@@ -43,7 +43,7 @@ test('час сервера (UTC+2) переводиться в UTC без вт�
 
 test('виплати: рівень акаунта додає до базової, але не вище 92%', () => {
   const { assets: [asset] } = toMarketEvent('updateAssets', [assetRow('EURUSD_otc', 85)]);
-  assert.deepEqual([asset.symbol, asset.payout, asset.otc, asset.active, asset.expiries], ['EURUSD_otc', 85, true, true, [60, 300]]);
+  assert.deepEqual([asset.symbol, asset.payout, asset.otc, asset.active, asset.expiries], ['EURUSD_otc', 85, true, true, [60, 120, 180, 300, 600, 900, 1800, 2700, 3600, 7200, 10_800, 14_400]]);
   assert.equal(payoutFor(85), 85);
   assert.equal(payoutFor(85, 'guru'), 89);
   assert.equal(payoutFor(91, 'vip'), 92);

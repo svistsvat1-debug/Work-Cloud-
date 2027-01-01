@@ -41,7 +41,7 @@ export async function examine(candles, { now, expiries, market, memory }) {
     const chart = charts.get(frame.periodS);
     if (!chart) continue;
     const step = frame.periodS * 1000, last = chart.n - 1;
-    if (now - (chart.t[last] + step) > Math.max(step / 3, 30_000)) continue; // the last candle is no news any more
+    if (now - (chart.t[last] + step) > Math.max(step / 3, 60_000)) continue; // the last candle is no news any more
     const horizons = frame.horizons.filter(candles => expiries.includes(candles * frame.periodS));
     if (!horizons.length) continue;
     for (const setup of SETUPS) {

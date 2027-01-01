@@ -86,6 +86,12 @@ function showMarket(market) {
   if (market.problem) setStatus('bad', `Є проблема: ${market.problem}`);
   else if (!market.updatedAt) setStatus('', 'Бот щойно запустився, збираю котировки…');
   else setStatus('ok', `Відкрито ${pairs.length} пар · усі дані оновлено о ${clock(market.updatedAt, withSeconds)}`);
+  for (const [name, title] of Object.entries({ telegram: 'Telegram', gemini: 'Gemini' })) {
+    const problem = market.problems[name];
+    $(name).className = problem ? 'bad' : 'ok';
+    $(name).textContent = `${title}: ${problem ?? 'працює'}`;
+    $(name).hidden = false;
+  }
   if (!chosen && pairs.length) watch((pairs.find(p => p.type === 'currency') ?? pairs[0]).symbol); else showPairs();
 }
 

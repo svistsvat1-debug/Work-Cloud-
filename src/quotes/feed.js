@@ -187,8 +187,14 @@ export class QuoteFeed {
 
   /** Candles from the ticks in memory: { closed, forming }. See candles.js. */
   candles(symbol, periodS) {
-    const pair = this.#pair(symbol);
-    return buildCandles(pair.series.between(), periodS * 1000, { from: knownFrom(pair), until: this.#completeUntil(pair) });
+    const { ticks, from, until } = this.memory(symbol);
+    return buildCandles(ticks, periodS * 1000, { from, until });
+  }
+
+  /** The ticks in memory, those after `since`: { ticks, from, until }. None is missing between `from` and `until`. */
+  memory(symbol, since = -Infinity) {
+    const pair = this.#pair(symbol), from = Math.max(since, knownFrom(pair));
+    return { ticks: pair.series.between(from), from, until: this.#completeUntil(pair) };
   }
 
   /** Last known tick [UTC ms, price] of the pair. */
