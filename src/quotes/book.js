@@ -51,6 +51,11 @@ export class CandleBook {
     return { closed: candles, forming, until };
   }
 
+  /** What is stored of a period, without asking the broker: { from, until, candles }, or null when nothing in it is newer than `since`. */
+  stored(symbol, periodS, since = -Infinity) {
+    return this.#windows.get(key(symbol, periodS))?.until > since ? this.#archive.candles(symbol, periodS) : null;
+  }
+
   /**
    * Downloads what the stored windows still lack, minutes first, at most `count` candles of each period.
    * Returns how many requests it took, never more than `maxRequests`; the rest waits for the next call.

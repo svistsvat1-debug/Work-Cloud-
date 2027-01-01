@@ -63,6 +63,9 @@ export class Recorder {
   /** The last candles of a pair: { closed, forming, until }. See CandleBook.last(). */
   candles(symbol, periodS, count) { return this.#book.last(symbol, periodS, count); }
 
+  /** What is stored of them, without asking the broker. See CandleBook.stored(). */
+  storedCandles(symbol, periodS, since) { return this.#book.stored(symbol, periodS, since); }
+
   /** Records what has changed since the last list of payouts. */
   savePayouts(assets) {
     const changes = {};
