@@ -2,7 +2,7 @@
 
 Бот складається з однієї програми (Worker) з пам'яттю (Durable Object). Щохвилини вона прокидається, забирає свіжі котировки й записує їх. Сторінка з цінами відкривається за адресою бота.
 
-**Ще не запускали.** Бота перевірено в тому самому середовищі, що й на серверах Cloudflare (`workerd`), але на комп'ютері. Чи приймає Pocket Option з'єднання із серверів Cloudflare, покаже перший запуск.
+**Ще не запускали.** Бота перевірено в тому самому середовищі, що й на серверах Cloudflare (`workerd`), але на комп'ютері. Чи приймає Pocket Option з'єднання із серверів Cloudflare, покаже перший запуск. З інших дата-центрів приймає.
 
 ## 1. Два ключі
 
@@ -30,6 +30,18 @@
 Далі кожне збереження в гілку `trading-signal-bot` саме оновлює бота. Архів і пам'ять при цьому не губляться.
 
 З комп'ютера можна й без GitHub: `npm install`, `npx wrangler login`, `npm run deploy`.
+
+### Те саме може зробити ШІ
+
+Якщо в Claude під'єднати конектор **Cloudflare** (або дати іншій ШІ токен із правом Workers), крок 2 вона виконає сама. Їй потрібні такі запити до API Cloudflare, `{id}` – номер акаунта:
+
+1. `PUT /accounts/{id}/workers/scripts/trading-signal-bot` – порожній Worker; його `tag` дає `GET /accounts/{id}/workers/scripts`.
+2. `PUT /accounts/{id}/builds/repos/connections` – репозиторій на GitHub: власник `svistsvat1-debug` (289375547), репозиторій `Work-Cloud-` (1390885382).
+3. `GET /accounts/{id}/builds/tokens` – токен збірки.
+4. `POST /accounts/{id}/builds/triggers` – `external_script_id` це `tag` з першого кроку, `branch_includes: ["trading-signal-bot"]`, `deploy_command: "npx wrangler deploy"`, `build_command` порожня.
+5. `POST /accounts/{id}/builds/triggers/{trigger}/builds` з `branch: "trading-signal-bot"` – перша збірка.
+
+Точні поля – в [описі API](https://developers.cloudflare.com/api/resources/workers_builds/). Старі проєкти `edge-journal` і `work-cloud` не чіпати. Ключі власник вставляє сам, крок 3.
 
 ## 3. Вставити ключі
 

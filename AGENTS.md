@@ -33,7 +33,7 @@ src/analysis/   sync → returns              повернення OTC до ри
   │             technical, memory, teacher  перевірка сетапу на цій парі; пам'ять; щоденний урок
   │             analyst, journal            вибір найкращої угоди; щоденник сигналів і результатів
 src/knowledge/  rules, principles           правила з джерелами, показуються в Telegram і йдуть у Gemini
-  │             calendar                    дні й години важливих новин, вписані руками з офіційних календарів
+  │             calendar                    дні й години важливих новин та свята Японії, вписані руками з офіційних календарів
   │             measured, clock, news       як часто виграє кожен сетап; рухи за годинником і біля новин (пише `npm run study`)
 src/ai/         gemini, advisor             друга думка й відповіді на запитання
 src/telegram/   api, texts, bot             розмова з власником

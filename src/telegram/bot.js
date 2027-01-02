@@ -13,7 +13,7 @@ const DAY = 86_400_000;
 const WORTH = 0.02; // a strong signal is offered from an average profit of 2% of the stake; less is not worth the risk
 const EVENTS = ['clock', 'news']; // kinds of signals whose minute is known in advance
 const AHEAD = [2 * MINUTE, 5.5 * MINUTE]; // they are announced that long before it: time to open the terminal
-const SOON = 20 * MINUTE; // a strong event so near is a better answer than a technical signal
+const SOON = 20 * MINUTE; // an event so near is a better answer than a technical signal
 const SHORTLIST = 6; // technical candidates that Gemini chooses from
 const SILENT_AFTER = 15 * MINUTE; // quotes may be missing that long before the owner is told
 const AT_ONCE = 5; // automatic signals in one minute
@@ -131,8 +131,8 @@ export class SignalBot {
   }
 
   /** Events that are worth a stake at the payouts of this minute and have not been announced yet, the nearest first. */
-  #nextEvents(from, to) {
-    const now = this.#now(), { minChance } = this.#settings;
+  #nextEvents(from, to, minChance = this.#settings.minChance) {
+    const now = this.#now();
     const announced = new Set(this.#journal.open().filter(({ kind }) => EVENTS.includes(kind)).map(({ t }) => t));
     const begins = ({ at, view }) => (view.release ? view.release - MINUTE : at); // both options of one release are announced together
     return this.#analyst.events(now + from, now + to + MINUTE).filter(event => begins(event) < now + to && event.chance >= minChance && event.value >= WORTH && !announced.has(event.at));
@@ -278,9 +278,9 @@ export class SignalBot {
     }
   }
 
-  /** A return that is due now, or an event that is about to come. */
+  /** A return that is due now, or an event that is about to come: for whoever asks, a small advantage is better than none. */
   async #findStrong() {
-    const [event] = this.#nextEvents(MINUTE, SOON);
+    const [event] = this.#nextEvents(MINUTE, SOON, 0).sort((a, b) => b.value - a.value);
     return event ? { candidate: event } : this.#findReturn();
   }
 

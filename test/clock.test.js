@@ -228,6 +228,19 @@ test('кнопка «Сигнал» перед самою подією ради�
   assert.match(telegram.last.text, /Щодня в будні о 14:10 ⬆️ на 2 хвилини – 68%/);
 });
 
+test('подія, слабша за поріг, сама не приходить, але на прохання вона краща за технічний сигнал', async () => {
+  const weak = { ...daily, clock: { ...daily.clock, events: [{ ...daily.clock.events[0], pairs: { USDCHF: [1, 350, 250, 35, 25] } }] } };
+  const { telegram, cycle, run } = start(new FakeBroker({ pairs: { USDCHF: 90, EURUSD_otc: 90 } }), weak);
+  await cycle();
+  telegram.write('/start');
+  await run(EVENT - 2 * MINUTE);
+  assert.ok(!telegram.texts.some(isSignal));
+  telegram.write('📈 Сигнал');
+  await pass(3000);
+  assert.match(telegram.last.text, /🟢 <b>USDCHF ⬆️ ВГОРУ<\/b>\n⏰ Відкрий рівно о <b>14:10:00<\/b>/);
+  assert.match(telegram.last.text, /56%/);
+});
+
 test('бот сам дізнається, чим закінчилися події, і це змінює шанс', async () => {
   const broker = new FakeBroker({ pairs: { USDCHF: 60, CHFJPY: 85, EURUSD_otc: 90 } });
   broker.shift = (t, symbol) => (symbol.includes('CHF') ? (t % DAY) / MINUTE * 0.01 : 0); // both pairs rise all day long
