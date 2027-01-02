@@ -163,9 +163,9 @@ export class Analyst {
   /** The events of a week in which a pair takes part, the nearest first: every minute of the day once, every phase of the news once. */
   #eventsOf(symbol) {
     const now = this.#now(), found = new Map();
-    for (const { kind, at, minutes, phase, weekday, pairs } of this.#clock.moments(now, now + 7 * DAY)) {
+    for (const { kind, at, minutes, phase, on, pairs } of this.#clock.moments(now, now + 7 * DAY)) {
       const pair = pairs.find(one => one.symbol === symbol), sort = phase ?? at % DAY;
-      if (pair && !found.has(sort)) found.set(sort, { ...pair, kind, phase, weekday, at, expiry: minutes * 60 });
+      if (pair && !found.has(sort)) found.set(sort, { ...pair, kind, phase, on, at, expiry: minutes * 60 });
     }
     return [...found.values()];
   }

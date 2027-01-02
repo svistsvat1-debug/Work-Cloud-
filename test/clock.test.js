@@ -121,7 +121,7 @@ test('про подію бот попереджає за п’ять хвили�
 });
 
 test('подія раз на тиждень: свій день, свій розділ у розкладі', async () => {
-  const weekly = { ...daily, clock: { until: daily.clock.until, events: [{ zone: 'Europe/Berlin', weekday: 3, at: '13:10', minutes: 2, pairs: { USDCHF: [1, 70, 8, 52, 8] } }] } };
+  const weekly = { ...daily, clock: { until: daily.clock.until, events: [{ zone: 'Europe/Berlin', on: 3, at: '13:10', minutes: 2, pairs: { USDCHF: [1, 70, 8, 52, 8] } }] } };
   assert.deepEqual(utc(weekly.clock.events[0], WEDNESDAY - 5 * DAY, 15), ['01-06T12:10', '01-13T12:10']);
   const { telegram, cycle, run } = start(new FakeBroker({ pairs: { USDCHF: 60, EURUSD_otc: 90 } }), weekly);
   await cycle();
@@ -133,6 +133,21 @@ test('подія раз на тиждень: свій день, свій роз�
   assert.doesNotMatch(telegram.last.text, /Щодня/);
   await run(EVENT - 4 * MINUTE);
   assert.match(telegram.texts.find(isSignal), /Щосереди о цій порі пара найчастіше йде вгору: так було 70 з 78 разів/);
+});
+
+test('дні розрахунків у Японії: 5, 10, 15, 20, 25 число й кінець місяця, а якщо вихідний – робочий день перед ними', async () => {
+  const payday = { ...daily, clock: { until: daily.clock.until, events: [{ zone: 'Asia/Tokyo', on: 'paydays', at: '21:10', minutes: 2, pairs: { USDCHF: [-1, 80, 20, 48, 12] } }] } };
+  assert.deepEqual(utc(payday.clock.events[0], Date.UTC(2027, 0, 1), 34), ['01-05T12:10', '01-08T12:10', '01-15T12:10', '01-20T12:10', '01-25T12:10', '01-29T12:10']);
+  assert.deepEqual(utc(payday.clock.events[0], Date.UTC(2026, 3, 28), 10), ['04-30T12:10', '05-01T12:10'], '3–6 травня в Японії вихідні');
+  const { telegram, cycle, run } = start(new FakeBroker({ pairs: { USDCHF: 60, EURUSD_otc: 90 } }), payday);
+  await cycle();
+  telegram.write('/start');
+  await pass(500);
+  telegram.write('📅 Розклад');
+  await pass(500);
+  assert.match(telegram.last.text, /<b>У дні розрахунків у Японії \(пт, 08\.01\)<\/b>\n14:10 ⬇️ USDCHF, 2 хвилини – 7\d%/);
+  await run(EVENT + 4 * MINUTE);
+  assert.ok(!telegram.texts.some(isSignal), 'сьогодні середа, 6 січня');
 });
 
 const ABSENT = { 'ще закрита': { hours: { CHFJPY: { active: false, opensAt: EVENT + 10 * MINUTE } } }, 'стоїть на місці': { frozen: symbol => symbol === 'CHFJPY' } };

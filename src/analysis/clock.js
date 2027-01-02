@@ -1,15 +1,15 @@
 // Moves that come back by the clock.
 //
 // The real currency market lives by a timetable, and two kinds of its moments move prices the same way again and again:
-//  - `clock`: at a few fixed minutes of the day, or of one weekday, a pair goes the same way most of the time, month
-//    after month. Central banks compare rates, big orders are filled at set times.
+//  - `clock`: at a few fixed minutes of the day, of one weekday or of the days when Japanese firms pay, a pair goes the
+//    same way most of the time, month after month. Central banks compare rates, big orders are filled at set times.
 //  - `news`: right before scheduled news (src/knowledge/calendar.js) those who quote currencies step aside, the gap
 //    between buying and selling widens, and the price on the chart sinks. When the news is out they come back, and so
 //    does the price. That makes two events: `before`, an option down for the last minute, and `after`, one up for the first.
-// They follow the clock of Frankfurt or New York, summer time included, so every event keeps its own zone. Only the real
-// pairs have them: an OTC price knows nothing of the market. Measured by `npm run study -- clock` and `-- news`.
+// They follow the clock of Frankfurt, New York or Tokyo, summer time included, so every event keeps its own zone. Only the
+// real pairs have them: an OTC price knows nothing of the market. Measured by `npm run study -- clock` and `-- news`.
 
-import { RELEASES } from '../knowledge/calendar.js';
+import { PAYDAYS, RELEASES } from '../knowledge/calendar.js';
 import { CLOCK } from '../knowledge/clock.js';
 import { NEWS } from '../knowledge/news.js';
 import { PERIODS, downloadCandles } from '../quotes/history.js';
@@ -31,14 +31,15 @@ function shiftOf(zone, t) {
 }
 
 /**
- * When an event comes, from <= time < to: `offset` minutes after the clock of `zone` shows `at` («14:09») on trading days,
- * on only one of them («weekday»: 1 is Monday), or on the local `days` («2027-01-13»), a Set or the keys of a Map.
+ * When an event comes, from <= time < to: `offset` minutes after the clock of `zone` shows `at` («14:09») on trading days.
+ * `on` leaves only some of them: one weekday (1 is Monday) or the 'paydays' of Japan; `days` are any others, local ones
+ * («2027-01-13»), a Set or the keys of a Map.
  */
-export function timesOf({ zone, at, offset = 0, weekday = null, days = null }, from, to) {
+export function timesOf({ zone, at, offset = 0, on = null, days = on === 'paydays' ? PAYDAYS : null }, from, to) {
   const [hours, minutes] = at.split(':').map(Number);
   const first = Math.floor(from / DAY) - 1, last = Math.ceil(to / DAY) + 1;
   const numbers = days ? Array.from(days.keys(), day => Date.parse(day) / DAY).filter(day => day >= first && day <= last) : Array.from({ length: last - first + 1 }, (_, i) => first + i);
-  return numbers.filter(day => weekday === null || (day + 4) % 7 === weekday).map(day => {
+  return numbers.filter(day => !Number.isInteger(on) || (day + 4) % 7 === on).map(day => {
     const local = day * DAY + (hours * 60 + minutes) * MINUTE;
     return local - shiftOf(zone, local) + offset * MINUTE;
   }).filter(t => t >= from && t < to && new Date(t).getUTCDay() % 6).sort((a, b) => a - b);
@@ -118,7 +119,7 @@ export class ClockWatch {
     this.#feed = feed;
     this.#now = now;
     this.#events = [
-      ...clock.events.map(event => ({ ...event, kind: 'clock', id: [event.zone, event.weekday, event.at, event.minutes].filter(Boolean).join(' '), until: clock.until })),
+      ...clock.events.map(event => ({ ...event, kind: 'clock', id: [event.zone, event.on, event.at, event.minutes].filter(Boolean).join(' '), until: clock.until })),
       ...newsEvents(releases, news),
     ];
     this.lastNews = Object.values(releases).flatMap(release => Object.values(release.news).flat()).sort().at(-1);
@@ -131,7 +132,7 @@ export class ClockWatch {
   /**
    * The events between two moments in order of time, each with its pairs. The pairs of one event move together, so only
    * one of them is worth a stake. `release`: when the news comes out, `news`: which.
-   * @returns {{ kind: 'clock' | 'news', at: number, minutes: number, weekday?: number, note?: string, phase?: 'before' | 'after', release?: number, news?: string[],
+   * @returns {{ kind: 'clock' | 'news', at: number, minutes: number, on?: number | 'paydays', note?: string, phase?: 'before' | 'after', release?: number, news?: string[],
    *   pairs: { symbol: string, side: number, chance: number, wins: number, losses: number }[] }[]}
    */
   moments(from, to) {
@@ -168,8 +169,8 @@ export class ClockWatch {
 
 const sideOf = (event, symbol) => event.side ?? event.pairs[symbol][0];
 
-function describe({ kind, minutes, weekday, note, phase, zone, offset, days }, at) {
-  if (kind === 'clock') return { kind, at, minutes, weekday, note };
+function describe({ kind, minutes, on, note, phase, zone, offset, days }, at) {
+  if (kind === 'clock') return { kind, at, minutes, on, note };
   const release = at - offset * MINUTE;
   return { kind, at, minutes, phase, release, news: days.get(dayOf(release + shiftOf(zone, release))) };
 }

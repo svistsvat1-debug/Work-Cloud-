@@ -49,9 +49,9 @@ const word = side => (side > 0 ? 'ВГОРУ' : 'ВНИЗ');
 export const KINDS = { return: '🟢 Повернення OTC', news: '🟢 Біля новин', clock: '🟢 За годинником', technical: '⚪️ Технічні' };
 const MARKS = { return: '🟢', news: '🟢', clock: '🟢', technical: '⚪️' };
 const title = asset => escape(asset.name);
-/** How often an event of the clock comes, by its weekday; without one it comes on every trading day. */
-const OFTEN = ['', 'щопонеділка', 'щовівторка', 'щосереди', 'щочетверга', 'щоп’ятниці'];
-const often = weekday => OFTEN[weekday ?? 0] || 'щодня в будні';
+/** How often an event of the clock comes, by its `on`, see timesOf(). */
+const OFTEN = { 1: 'щопонеділка', 2: 'щовівторка', 3: 'щосереди', 4: 'щочетверга', 5: 'щоп’ятниці', paydays: 'у дні розрахунків у Японії' };
+const often = on => OFTEN[on] ?? 'щодня в будні';
 const capital = text => text[0].toUpperCase() + text.slice(1);
 
 /**
@@ -75,9 +75,9 @@ export function signalText(signal, asset, { zone, now = signal.t, opinion = null
   return lines.join('\n');
 }
 
-function clockReason({ weekday, wins, losses, freshWins, freshLosses, note, others }, asset, side) {
+function clockReason({ on, wins, losses, freshWins, freshLosses, note, others }, asset, side) {
   return [
-    `${capital(often(weekday))} о цій порі пара найчастіше йде ${side > 0 ? 'вгору' : 'вниз'}: так було ${wins} ${among(wins + losses)} разів, за останні 60 – ${freshWins} ${among(freshWins + freshLosses)}.${note ? ` ${note}` : ''}`,
+    `${capital(often(on))} о цій порі пара найчастіше йде ${side > 0 ? 'вгору' : 'вниз'}: так було ${wins} ${among(wins + losses)} разів, за останні 60 – ${freshWins} ${among(freshWins + freshLosses)}.${note ? ` ${note}` : ''}`,
     'Запізнишся більш як на 15 секунд – пропусти.',
     ...othersLine(others),
   ];
@@ -145,11 +145,11 @@ export function planText(plan, { zone, now, minChance, progress }) {
     const option = ({ asset, at, side, chance }) => `${clock(at, zone)} ${arrow(side)} ${title(asset)} ${percent(chance)}`;
     parts.push(`<b>Біля новин, на 1 хвилину</b>\n${[...releases].map(([release, items]) => `${date(release, zone)}: ${items.map(option).join(', ')}\n   <i>${items[0].view.news.join('; ')}</i>`).join('\n')}`);
   }
-  const events = Map.groupBy(plan.filter(({ kind }) => kind === 'clock'), ({ view }) => often(view.weekday));
-  for (const [name, items] of events) {
+  const events = Map.groupBy(plan.filter(({ kind }) => kind === 'clock'), ({ view }) => view.on);
+  for (const [on, items] of events) {
     const once = new Map(items.map(item => [`${clock(item.at, zone)} ${item.asset.symbol}`, item]).reverse()); // the nearest of the week
     const line = ([, { asset, at, side, chance, expiry }]) => `${clock(at, zone)} ${arrow(side)} ${title(asset)}, ${duration(expiry)} – ${percent(chance)}`;
-    parts.push(`<b>${capital(name)}</b>\n${[...once].sort(([a], [b]) => a.localeCompare(b)).map(line).join('\n')}`);
+    parts.push(`<b>${capital(often(on))}${on === 'paydays' ? ` (${date(items[0].at, zone)})` : ''}</b>\n${[...once].sort(([a], [b]) => a.localeCompare(b)).map(line).join('\n')}`);
   }
   const returns = plan.filter(({ kind }) => kind === 'return'), days = new Map();
   for (const item of returns) days.set(date(item.at, zone), [...(days.get(date(item.at, zone)) ?? []), item]);
@@ -206,8 +206,8 @@ export function pairText({ asset, frozen, back, events, technical, trends }, las
   ];
   if (frozen) lines.push('🧊 Ціна цієї пари стоїть на місці вже щонайменше годину. Не торгуй нею.', '');
   if (back) lines.push(`🧲 Повернення до ринку: ${back.view.direction > 0 ? 'вгору' : 'вниз'} до ${price(asset, back.view.target)}. ${returnReason(back.view, asset).at(0)} Ймовірність угоди на ${duration(back.expiry)} – ${percent(back.chance)}.`, '');
-  for (const { kind, phase, weekday, at, side, expiry, chance } of events) {
-    const when = kind === 'clock' ? `🕑 ${capital(often(weekday))} о ${clock(at, zone)}` : `📰 ${phase === 'before' ? 'Перед новинами' : 'Одразу після новин'}, найближчі – ${date(at, zone)} о ${clock(at, zone)}`;
+  for (const { kind, phase, on, at, side, expiry, chance } of events) {
+    const when = kind === 'clock' ? `🕑 ${capital(often(on))} о ${clock(at, zone)}` : `📰 ${phase === 'before' ? 'Перед новинами' : 'Одразу після новин'}, найближчі – ${date(at, zone)} о ${clock(at, zone)}`;
     lines.push(`${when} ${arrow(side)} на ${duration(expiry)} – ${percent(chance)}`, '');
   }
   if (technical) lines.push(`⚪️ Сетапи зараз ${arrow(technical.side)}, на ${duration(technical.expiry)}, ≈${percent(technical.chance)}:`, ...technical.view.agree.slice(0, 6).map(setupLine), ...technical.view.against.slice(0, 4).map(setupLine));

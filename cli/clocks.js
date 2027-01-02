@@ -16,6 +16,21 @@ export const EVERY_DAY = 0; // weekday of an event that comes on all trading day
 const DAILY = { proven: 6.5, follows: 4, days: 100 }, WEEKLY = { proven: 5.5, follows: 4, days: 25 };
 const demands = weekday => (weekday === EVERY_DAY ? DAILY : WEEKLY);
 
+/**
+ * Events that the scan of two years cannot prove alone: they were found in it and then confirmed on the years before,
+ * see docs/SIGNALS.md. The study only measures them anew. pairs: symbol -> side.
+ */
+export const KNOWN = [
+  {
+    zone: 'Asia/Tokyo', on: 'paydays', at: '09:54', minutes: 1, pairs: { CADCHF: -1, USDCHF: -1, AUDCHF: -1, EURCHF: -1, GBPCHF: -1, GBPCAD: 1, GBPUSD: 1, EURUSD: 1, CHFJPY: 1 },
+    note: 'О 9:55 за Токіо банки Японії встановлюють курс, за яким фірми платять за рахунками.',
+  },
+  {
+    zone: 'Asia/Tokyo', on: 'paydays', at: '09:55', minutes: 1, pairs: { CHFJPY: -1, EURJPY: -1, GBPJPY: -1, AUDJPY: -1, USDJPY: -1, CADJPY: -1 },
+    note: 'О 9:55 за Токіо банки Японії встановлюють курс, за яким фірми платять за рахунками, і єна одразу дорожчає.',
+  },
+];
+
 /** How often every pair rose and fell after every minute of the day, separately for every month, weekday, zone and length. */
 export class ClockCounts {
   #offsets = new Map();

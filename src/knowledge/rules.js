@@ -33,6 +33,7 @@ export const SOURCES = {
   fca: ['FCA, нагляд Великої Британії (2023): як банки розсувають ціни перед новинами', 'https://www.fca.org.uk/publications/occasional-papers/op-63-hfts-dealer-banks-liquidity-fx-trading'],
   ecb: ['ЄЦБ: довідкові курси', 'https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html'],
   wmr: ['Рада з фінансової стабільності: довідкові курси валют', 'https://www.fsb.org/2014/09/r_140930/'],
+  gotobi: ['Бессьо, Сугімото, Судзукі: долар і єна в дні розрахунків у Японії', 'https://arxiv.org/abs/2301.13204'],
   cftc: ['CFTC: попередження про бінарні опціони', 'https://www.cftc.gov/LearnAndProtect/AdvisoriesAndArticles/CFTCFraudAdvisories/fraudadv_binaryoptions.html'],
   own: ['Власна перевірка на котировках Pocket Option', null],
   classic: ['Класичний технічний аналіз', null],

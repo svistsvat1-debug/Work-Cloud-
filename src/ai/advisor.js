@@ -78,7 +78,7 @@ export function describe({ kind, asset, expiry, side, chance, view }) {
   }
   if (kind === 'clock') {
     return {
-      ...common, тип: `${view.weekday ? 'щотижневий' : 'щоденний'} рух за годинником`, 'скільки разів так і було / ні': [view.wins, view.losses],
+      ...common, тип: `рух за годинником, ${view.on === 'paydays' ? 'у дні розрахунків у Японії' : view.on ? 'щотижневий' : 'щоденний'}`, 'скільки разів так і було / ні': [view.wins, view.losses],
       'за останні 60 разів так / ні': [view.freshWins, view.freshLosses], ...(view.note ? { пояснення: view.note } : {}),
     };
   }

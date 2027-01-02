@@ -16,7 +16,7 @@ import { openNodeSocket } from '../src/po/sockets.js';
 import { mergeCandles } from '../src/quotes/candles.js';
 import { QuoteFeed } from '../src/quotes/feed.js';
 import { PERIODS, downloadCandles } from '../src/quotes/history.js';
-import { ClockCounts, EVERY_DAY, ZONES, timeOf } from './clocks.js';
+import { ClockCounts, EVERY_DAY, KNOWN, ZONES, timeOf } from './clocks.js';
 import { openStorage } from './sqlite.js';
 
 const HELP = `Готує дані, з якими бот починає роботу.
@@ -46,7 +46,7 @@ const NEWS_LEAST = 0.65; // chance of a pair that is worth keeping in the table 
 const NEWS_DAYS = 5; // of a pair at such news, before anything is said about it
 const NEWS_FEW = 10; // as many days of one kind of news weigh as much as what all other kinds did
 const NEWS_PAIRS = 10; // at most so many of them for one event
-const DAYS = ['щодня', 'пн', 'вт', 'ср', 'чт', 'пт'];
+const DAYS = { 0: 'щодня', 1: 'пн', 2: 'вт', 3: 'ср', 4: 'чт', 5: 'пт', paydays: 'дні розрахунків' };
 const STILL = 30 * DAY; // a pair without a move for so long is frozen: the broker lists it, but its price stands still
 /** Row of a file: 5 x Int32 = [minute since the epoch, o, h, l, c], the prices multiplied by 10^digits. */
 const fileOf = (source, symbol, block) => `${FOLDER}/${source}/${encodeURIComponent(symbol)}.${block}.bin`;
@@ -183,25 +183,28 @@ async function studyClock() {
     console.log(`Разом ${kind}: у плюс ${(100 * won(list) / of(list)).toFixed(1)}% із ${of(list)} угод, обіцяно ${(100 * promised).toFixed(1)}%`);
   }
 
+  const found = counts.events().map(({ zone, weekday, minute, length, pairs: taking }) => ({
+    zone: ZONES[zone], ...(weekday !== EVERY_DAY && { on: weekday }), at: timeOf(minute), minutes: length, pairs: Object.fromEntries(taking.map(({ symbol, side }) => [symbol, side])),
+  }));
   const events = [];
-  for (const { zone, weekday, minute, length, pairs: taking } of counts.events()) {
-    const event = { zone: ZONES[zone], ...(weekday !== EVERY_DAY && { weekday }), at: timeOf(minute), minutes: length };
+  for (const { pairs: sides, note: remark, ...event } of [...found, ...KNOWN]) {
     const days = timesOf(event, Math.max(from, S5_BEGIN), until);
-    const measured = await measureMoves(taking.flatMap(({ symbol, side }) => days.map(t => ({ symbol, side, t, minutes: length, entries: ENTRIES.clock }))));
+    const measured = await measureMoves(Object.entries(sides).flatMap(([symbol, side]) => days.map(t => ({ symbol, side, t, minutes: event.minutes, entries: ENTRIES.clock }))));
     const results = Map.groupBy(measured.filter(({ moves: [move] }) => move), ({ symbol }) => symbol);
     const share = list => [1, -1].map(sign => list.filter(result => result === sign).length);
-    const rows = taking.filter(({ symbol }) => results.get(symbol)?.at(-1).t > until - STILL).map(({ symbol, side }) => {
+    const rows = Object.entries(sides).filter(([symbol]) => results.get(symbol)?.at(-1).t > until - STILL).map(([symbol, side]) => {
       const all = results.get(symbol).map(({ moves: [move] }) => move * side), [wins, losses] = share(all), [freshWins, freshLosses] = share(all.slice(-60));
       return { symbol, row: [side, wins, losses, freshWins, freshLosses], chance: chanceOf({ wins, losses, freshWins, freshLosses }) };
     }).filter(({ chance }) => chance > 0.52).sort((a, b) => b.chance - a.chance); // less does not pay at any payout
-    console.log(`${DAYS[weekday]}, ${event.zone} ${event.at}, ${length} хв: ${rows.map(({ symbol, row, chance: c }) => `${symbol} ${row[0] > 0 ? 'вгору' : 'вниз'} ${row[1]}:${row[2]} (${(100 * c).toFixed(0)}%)`).join(', ')}`);
-    const note = CLOCK.events.find(old => old.zone === event.zone && old.weekday === event.weekday && old.at === event.at)?.note; // written by hand
+    console.log(`${DAYS[event.on ?? EVERY_DAY]}, ${event.zone} ${event.at}, ${event.minutes} хв: ${rows.map(({ symbol, row, chance: c }) => `${symbol} ${row[0] > 0 ? 'вгору' : 'вниз'} ${row[1]}:${row[2]} (${(100 * c).toFixed(0)}%)`).join(', ')}`);
+    const note = remark ?? CLOCK.events.find(old => old.zone === event.zone && old.on === event.on && old.at === event.at)?.note; // written by hand
     events.push({ ...event, ...(note && { note }), pairs: Object.fromEntries(rows.map(({ symbol, row }) => [symbol, row])) });
   }
   const lines = events.sort((a, b) => a.at.localeCompare(b.at)).map(event => `    ${JSON.stringify(event)},`);
   await save('src/knowledge/clock.js', `// Minutes at which real pairs keep going the same way, see src/analysis/clock.js. Made by cli/study.js; the notes are written by hand.
-// weekday: 1 is Monday; without one the event comes on every trading day. pairs: symbol -> [side, wins, losses on all such
-// days since May 2025, wins, losses on the last 60 of them], for an option opened five seconds late.
+// on: a weekday, 1 is Monday, or the 'paydays' of Japan, see calendar.js; without it the event comes on every trading day.
+// pairs: symbol -> [side, wins, losses on all such days since May 2025, wins, losses on the last 60 of them], for an option
+// opened five seconds late.
 export const CLOCK = {\n  until: ${until},\n  events: [\n${lines.join('\n')}\n  ],\n};\n`);
 }
 

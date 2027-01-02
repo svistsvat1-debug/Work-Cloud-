@@ -22,6 +22,21 @@ function claims(from, to) {
   return found;
 }
 
+/** Days from Monday to Friday when the banks of Japan are closed: https://www8.cao.go.jp/chosei/shukujitsu/gaiyou.html and the last day of a year with the first three. */
+const JAPAN_CLOSED = new Set([
+  ...days(2025, '05-05 05-06 07-21 08-11 09-15 09-23 10-13 11-03 11-24 12-31'),
+  ...days(2026, '01-01 01-02 01-12 02-11 02-23 03-20 04-29 05-04 05-05 05-06 07-20 08-11 09-21 09-22 09-23 10-12 11-03 11-23 12-31'),
+  ...days(2027, '01-01 01-11 02-11 02-23 03-22 04-29 05-03 05-04 05-05 07-19 08-11 09-20 09-23 10-11 11-03 11-23 12-31'),
+]);
+
+/** «Gotobi»: the firms of Japan pay on the 5th, 10th, 15th, 20th, 25th and on the last day of a month; when it is closed, on the last open day before. */
+export const PAYDAYS = new Set(Array.from({ length: 32 }, (_, i) => 4 + i).flatMap(month => [5, 10, 15, 20, 25, new Date(Date.UTC(2025, month + 1, 0)).getUTCDate()].map(number => {
+  let t = Date.UTC(2025, month, number);
+  const name = () => new Date(t).toISOString().slice(0, 10);
+  while (new Date(t).getUTCDay() % 6 === 0 || JAPAN_CLOSED.has(name())) t -= 86_400_000;
+  return name();
+})));
+
 const BLS = 'https://www.bls.gov/schedule/2027/home.htm';
 
 export const RELEASES = {
