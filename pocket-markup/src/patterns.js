@@ -172,6 +172,12 @@
    * ctx: true — рух перед патерном правильний; false — був лише короткий відкат, патерн дійсний тільки біля зони чи рівня.
    * atr — запасна міра, коли історії ще мало.
    */
+  /*
+   * Найкращі: 52% і більше на 10 роках реального форексу (8 пар, M5, 2015–2025), обидві половини років у плюсі.
+   * Відомі поглинання, зірки й три солдати дали там 45–49%, тому їх тут немає. Рахує tools/patterns.js.
+   */
+  const TOP = new Set(['threeLineStrike', 'lastEngulfing', 'invertedHammer', 'deliberation', 'gravestoneLow', 'haramiCross', 'advanceBlock', 'sandwich', 'rickshaw', 'dojiStar', 'newLines', 'highWave', 'spinningTop', 'doji', 'harami']);
+
   function patternsAt(cs, i, atr) {
     const out = [], refs = {}, moves = {}, views = [{}, {}];
     const ref = (n) => { // середній розмах 14 свічок перед патерном
@@ -206,7 +212,7 @@
           else if (m < 0) continue;
           if (!ctx && (d.strict || d.need === 'cont')) continue;
         }
-        out.push({ id: d.id, name, dir: k, n: d.n, w: d.w, i, ctx });
+        out.push({ id: d.id, name, dir: k, n: d.n, w: d.w, i, ctx, top: TOP.has(d.id) });
       }
     }
     return out.sort((x, y) => y.w - x.w || y.n - x.n);
@@ -219,5 +225,5 @@
     }
   }
 
-  return { LIST, patternsAt, moveAt };
+  return { LIST, TOP, patternsAt, moveAt };
 });

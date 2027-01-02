@@ -20,7 +20,16 @@
     impulse: 1.3, // імпульс, що ламає структуру, ATR
     touch: 0.12, // наскільки близько кінчик тіні має бути до лінії чи рівня, щоб це був дотик, ATR
     view: 60, // вікно для рівнів і каналу: стільки свічок видно на екрані телефона
+    senior: 0, // секунд у свічці старшого таймфрейму; 0 — не рахувати
+    top: false, // лише найкращі патерни
+    lite: false, // рушій старшого таймфрейму: лише рівні, зони та структура
   };
+
+  /* Старший таймфрейм для кожного графіка: рівні звідти сильніші, бо їх бачить більше учасників. */
+  const SENIOR = [[10, 60, 'M1'], [30, 300, 'M5'], [60, 900, 'M15'], [120, 1800, 'M30'], [300, 3600, 'H1'], [900, 14400, 'H4'], [3600, 86400, 'D1']];
+  const seniorOf = (P) => { const s = SENIOR.find((x) => P <= x[0]); return s ? { P: s[1], name: s[2] } : null; };
+
+  const LINE = { n: 5, ema: 3 }; // динамічна лінія: крайня тінь за n свічок, згладжена за ema свічок
 
   const max = Math.max, min = Math.min, abs = Math.abs;
   const up = (c) => c.c > c.o, down = (c) => c.c < c.o;
@@ -44,6 +53,12 @@
       this.dir = 0;
       this.hi = null; // останній підтверджений верх
       this.lo = null;
+      this.soft = { lo: 0, hi: 0 };
+      this.line = []; // динамічна лінія: {lo по мінімумах, hi по максимумах, d: 1 ріст / -1 падіння}
+      this.bounces = []; // {i, p, side: 1 від нижньої / -1 від верхньої, ok: 1 відбій / -1 пробій / 0 ще триває}
+      this.pools = []; // ліквідність за екстремумами: BSL зверху, SSL знизу
+      this.senior = this.o.senior ? new Engine({ view: 150, lite: true }) : null;
+      this.big = null; // незакрита свічка старшого таймфрейму
     }
 
     get last() { return this.c.length - 1; }
@@ -59,7 +74,72 @@
       this._pivot(i);
       this._break(i);
       this._fvg(i);
+      if (this.o.lite) return;
       this._pattern(i);
+      this._line(i);
+      this._pools(i);
+      if (this.senior) this._senior(c);
+    }
+
+    /* Складаємо старшу свічку з молодших. Рівні рахуємо тільки за закритими, найперша може бути обрізана. */
+    _senior(c) {
+      const P = this.o.senior, t = Math.floor(c.t / P) * P, b = this.big;
+      if (b && b.t === t) { b.h = max(b.h, c.h); b.l = min(b.l, c.l); b.c = c.c; return; }
+      if (b && b.whole) this.senior.push({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c });
+      this.big = { t, o: c.o, h: c.h, l: c.l, c: c.c, whole: !!b };
+    }
+
+    /*
+     * Динамічна лінія по самих свічках: знизу йде по мінімумах (підтримка), зверху по максимумах.
+     * Беремо крайню тінь за кілька останніх свічок і згладжуємо. Якщо свічка пішла далі, лінія лягає точно на кінчик її тіні.
+     * Минулі точки не перемальовуються.
+     */
+    _line(i) {
+      const cs = this.c, c = cs[i], a = this.atr[i], prev = this.line[i - 1], out = { lo: 0, hi: 0, d: prev ? prev.d : 1 };
+      for (const side of [1, -1]) {
+        const key = side > 0 ? 'lo' : 'hi';
+        let m = side > 0 ? c.l : c.h;
+        const tip = m;
+        for (let j = max(0, i - LINE.n + 1); j < i; j++) m = side > 0 ? min(m, cs[j].l) : max(m, cs[j].h);
+        const e = prev ? this.soft[key] + (m - this.soft[key]) * 2 / (LINE.ema + 1) : m;
+        this.soft[key] = out[key] = side > 0 ? min(e, tip) : max(e, tip);
+        if (!prev) continue;
+        const was = prev[key];
+        if ((c.c - was) * side < 0) out.d = -side; // свічка закрилась за лінією: рух змінився
+        for (const b of this.bounces) {
+          if (b.ok || b.side !== side) continue;
+          if ((c.c - b.p) * side < -0.3 * b.a) b.ok = -1;
+          else if (i > b.i && ((side > 0 ? c.h : c.l) - b.p) * side >= 1.2 * b.a) b.ok = 1;
+        }
+        // дотик: ціна прийшла до лінії здалеку, а не повзла по ній
+        const last = this.bounces.filter((b) => b.side === side).pop();
+        if (i >= 20 && (tip - was) * side <= 0.15 * a && (c.c - was) * side > -0.3 * a && (cs[i - 1].c - was) * side > 0.4 * a && (!last || i - last.i > 2)) this.bounces.push({ i, p: was, side, a, ok: 0 });
+      }
+      this.line.push(out);
+      if (this.bounces.length > 300) this.bounces.splice(0, 100);
+    }
+
+    /*
+     * Ліквідність: за помітним екстремумом стоять стопи. Над верхами BSL, під низами SSL.
+     * Сильний пул: верх, вищий за 10 свічок зліва й 5 справа, або кілька верхів в одній ціні.
+     * Зняття: тінь зайшла за екстремум. Після цього пул відпрацьований.
+     */
+    _pools(i) {
+      const c = this.c, x = c[i], a = this.atr[i], k = i - 5;
+      for (const q of this.pools) {
+        if (q.swept !== null || i <= q.i || (x[q.k > 0 ? 'h' : 'l'] - q.p) * q.k <= 0) continue;
+        q.swept = i;
+        q.back = (x.c - q.p) * q.k <= 0; // закрились назад: стопи зібрали й розвернулись
+      }
+      if (k >= 10) for (const s of [1, -1]) {
+        const v = (j) => (s > 0 ? c[j].h : -c[j].l);
+        let ok = true;
+        for (let j = k - 10; j <= i && ok; j++) if (j !== k && (v(j) > v(k) || (j < k && v(j) === v(k)))) ok = false;
+        if (!ok) continue;
+        const p = v(k) * s, same = this.pools.find((q) => q.k === s && q.swept === null && abs(q.p - p) <= 0.2 * a);
+        if (same) { same.n++; same.p = s > 0 ? max(same.p, p) : min(same.p, p); } else this.pools.push({ k: s, p, i: k, t: c[k].t, n: 1, swept: null, back: false });
+      }
+      if (this.pools.length > 200) this.pools = this.pools.filter((q) => q.swept === null || i - q.swept < 60).slice(-150);
     }
 
     /** Новий тик усередині свічки, що ще не закрилась. Повертає сигнал, якщо він з'явився саме зараз. */
@@ -142,9 +222,7 @@
       }
       if (isH) this._swing(k, c[k].h, 1);
       if (isL) this._swing(k, c[k].l, -1);
-      if (isH || isL) {
-        this._shapes(i);
-      }
+      if ((isH || isL) && !this.o.lite) this._shapes(i);
     }
 
     /* місцевий екстремум: вищий (нижчий) за дві свічки з кожного боку */
@@ -161,7 +239,7 @@
       if (L) this.tips.push({ i: k, p: c[k].l, k: -1 });
       if (this.tips.length > 500) this.tips.splice(0, 250);
       this._levels(i);
-      this._channel(i);
+      if (!this.o.lite) this._channel(i);
     }
 
     _swing(k, p, kind) {
@@ -202,11 +280,11 @@
       }
       if (k < 0) return;
       let t = c[k].h, b = c[k].l;
-      if (t - b > 1.3 * a) { if (dir > 0) t = c[k].o; else b = c[k].o; }
+      if (t - b > (this.o.lite ? 0.8 : 1.3) * a) { if (dir > 0) t = c[k].o; else b = c[k].o; }
       if (t - b < 0.05 * a || this.zones.some((z) => z.kind === 'OB' && z.i0 === k && z.dir === dir)) return;
       const last = c[i];
       if (dir > 0 ? last.c <= t : last.c >= b) return;
-      this.zones.push({ kind: 'OB', dir, top: t, bot: b, i0: k, t0: c[k].t, at: i, touched: null, dead: null, ext: this._extSince(k + 1, i, dir, dir > 0 ? t : b) });
+      this.zones.push({ kind: 'OB', dir, top: t, bot: b, i0: k, t0: c[k].t, at: i, size: (t - b) / a, imp: move / a, touched: null, dead: null, ext: this._extSince(k + 1, i, dir, dir > 0 ? t : b) });
     }
 
     _extSince(f, i, dir, edge) {
@@ -219,7 +297,7 @@
       if (i < 3) return;
       const a = this.atr[i], x = this.c[i - 2], y = this.c[i - 1], z = this.c[i];
       const put = (dir, b, t) => this.zones.push({
-        kind: 'FVG', dir, top: t, bot: b, i0: i - 1, t0: y.t, at: i, touched: null, dead: null,
+        kind: 'FVG', dir, top: t, bot: b, i0: i - 1, t0: y.t, at: i, size: (t - b) / a, imp: abs(y.c - y.o) / a, touched: null, dead: null,
         ext: dir > 0 ? z.h - t : b - z.l,
       });
       if (z.l - x.h >= this.o.fvgMin * a && up(y)) put(1, x.h, z.l);
@@ -253,8 +331,8 @@
         // тонку зону розширюємо в бік тіл, край із дотиками лишається на місці
         const thick = 0.3 * a - (hi - lo), lows = hit.filter((t) => t.k < 0).length * 2 >= hit.length;
         if (thick > 0) { if (lows) hi += thick; else lo -= thick; }
-        const p = (lo + hi) / 2;
-        all.push({ p, lo, hi, n: hit.length, cross, first, t0: this.c[first].t, lastI, tips: hit });
+        const p = (lo + hi) / 2, at = hit.reduce((s, t) => s + t.p, 0) / hit.length; // at: ціна самого рівня, середня всіх дотиків
+        all.push({ p, at, lo, hi, n: hit.length, cross, first, t0: this.c[first].t, lastI, tips: hit });
       }
       // з рівнів, що накладаються, лишаємо той, де дотиків більше
       all.sort((x, y) => y.n - y.cross - (x.n - x.cross) || y.lastI - x.lastI);
@@ -388,6 +466,7 @@
       let best = null;
       const both = {};
       for (const p of patternsAt(cs, k, this.atrNow())) {
+        if (this.o.top && !p.top) continue;
         p.i = i;
         p.place = this.placeOf(i, p.n, p.dir, extra);
         if (!p.ctx && !p.place) continue;
@@ -425,27 +504,43 @@
     }
 
     /** Найближчі підтримка (нижче ціни) та опір (вище): тільки рівні з 2+ дотиками. Трохи дальший, але сильніший рівень має перевагу. */
-    supportResistance(price) {
+    supportResistance(price, least) {
       const a = this.atrNow() || 1;
       const find = (k) => {
-        const cost = (l) => abs(l.p - price) / a - 0.5 * (l.n - 2);
-        return this.levels.filter((l) => (l.p - price) * k > 0).sort((x, y) => cost(x) - cost(y))[0] || null;
+        const cost = (l) => abs(l.at - price) / a - 0.5 * (l.n - 2);
+        return this.levels.filter((l) => (l.at - price) * k > 0 && l.n >= (least || 2)).sort((x, y) => cost(x) - cost(y))[0] || null;
       };
       return { support: find(-1), resistance: find(1) };
     }
 
+    /** Міцна зона на свічці i: великий FVG після сильної свічки, не старший за 40 свічок і не чіпаний до неї; ордер-блок перед рухом від 2,2 ATR. */
+    solid(z, i) {
+      return z.kind === 'FVG' ? z.size >= 0.3 && z.imp >= 1.2 && (z.touched === null || z.touched === i) && i - z.at <= 40 : z.imp >= 2.2;
+    }
+
     /** Зони для показу: живі, найближчі до ціни. */
-    visibleZones(price, nFvg, nOb) {
-      const a = this.atrNow();
+    visibleZones(price, nFvg, nOb, strong) {
+      const a = this.atrNow(), i = this.last;
+      const good = (z) => !strong || (this.solid(z, i) && (z.kind === 'OB' || z.touched === null));
       const pick = (kind, dir, n) => {
         const out = [];
-        const list = this.zones.filter((z) => z.kind === kind && z.dir === dir && z.dead === null && (z.touched === null || dist(z, price) < a))
+        const list = this.zones.filter((z) => z.kind === kind && z.dir === dir && z.dead === null && (z.touched === null || dist(z, price) < a) && good(z))
           .sort((x, y) => dist(x, price) - dist(y, price));
         // зони, що накладаються, показуємо один раз
         for (const z of list) if (out.length < n && !out.some((q) => z.bot < q.top && z.top > q.bot)) out.push(z);
         return out;
       };
       return [].concat(pick('OB', 1, nOb), pick('OB', -1, nOb), pick('FVG', 1, nFvg), pick('FVG', -1, nFvg));
+    }
+
+    /** Ліквідність для показу: до двох ще не знятих пулів з кожного боку (рівні екстремуми важливіші) і щойно зняті. */
+    liquidity(price) {
+      const a = this.atrNow() || 1, out = [];
+      for (const k of [1, -1]) {
+        const cost = (q) => abs(q.p - price) / a - 1.5 * (q.n - 1);
+        out.push(...this.pools.filter((q) => q.k === k && q.swept === null && (q.p - price) * k > 0 && abs(q.p - price) < 10 * a).sort((x, y) => cost(x) - cost(y)).slice(0, 2));
+      }
+      return out.concat(this.pools.filter((q) => q.swept !== null && this.last - q.swept < 12).slice(-2));
     }
 
     /** Найближча зона, куди ціна може прийти з сигналом. */
@@ -464,5 +559,5 @@
   const dist = (z, p) => (p > z.top ? p - z.top : p < z.bot ? z.bot - p : 0);
   const lineAt = (l, i) => l.p + l.k * (i - l.i);
 
-  return { Engine, patternsAt, lineAt, DEFAULTS };
+  return { Engine, patternsAt, lineAt, seniorOf, DEFAULTS };
 });

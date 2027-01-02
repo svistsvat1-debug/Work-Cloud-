@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Авторазметка Pocket Option
-// @description  Японські свічкові патерни, FVG, ордер-блоки, підтримка й опір, трендовий канал поверх графіка
-// @version      1.4.0
+// @description  Сигнали за перевіреними стратегіями, динамічна підтримка, сильні рівні, FVG, ордер-блоки, ліквідність і патерни поверх графіка
+// @version      1.5.0
 // @match        *://pocketoption.com/*
 // @match        *://*.pocketoption.com/*
 // @match        *://po.trade/*
@@ -190,6 +190,12 @@ const module = undefined;
    * ctx: true — рух перед патерном правильний; false — був лише короткий відкат, патерн дійсний тільки біля зони чи рівня.
    * atr — запасна міра, коли історії ще мало.
    */
+  /*
+   * Найкращі: 52% і більше на 10 роках реального форексу (8 пар, M5, 2015–2025), обидві половини років у плюсі.
+   * Відомі поглинання, зірки й три солдати дали там 45–49%, тому їх тут немає. Рахує tools/patterns.js.
+   */
+  const TOP = new Set(['threeLineStrike', 'lastEngulfing', 'invertedHammer', 'deliberation', 'gravestoneLow', 'haramiCross', 'advanceBlock', 'sandwich', 'rickshaw', 'dojiStar', 'newLines', 'highWave', 'spinningTop', 'doji', 'harami']);
+
   function patternsAt(cs, i, atr) {
     const out = [], refs = {}, moves = {}, views = [{}, {}];
     const ref = (n) => { // середній розмах 14 свічок перед патерном
@@ -224,7 +230,7 @@ const module = undefined;
           else if (m < 0) continue;
           if (!ctx && (d.strict || d.need === 'cont')) continue;
         }
-        out.push({ id: d.id, name, dir: k, n: d.n, w: d.w, i, ctx });
+        out.push({ id: d.id, name, dir: k, n: d.n, w: d.w, i, ctx, top: TOP.has(d.id) });
       }
     }
     return out.sort((x, y) => y.w - x.w || y.n - x.n);
@@ -237,7 +243,7 @@ const module = undefined;
     }
   }
 
-  return { LIST, patternsAt, moveAt };
+  return { LIST, TOP, patternsAt, moveAt };
 });
 
 /*
@@ -262,7 +268,16 @@ const module = undefined;
     impulse: 1.3, // імпульс, що ламає структуру, ATR
     touch: 0.12, // наскільки близько кінчик тіні має бути до лінії чи рівня, щоб це був дотик, ATR
     view: 60, // вікно для рівнів і каналу: стільки свічок видно на екрані телефона
+    senior: 0, // секунд у свічці старшого таймфрейму; 0 — не рахувати
+    top: false, // лише найкращі патерни
+    lite: false, // рушій старшого таймфрейму: лише рівні, зони та структура
   };
+
+  /* Старший таймфрейм для кожного графіка: рівні звідти сильніші, бо їх бачить більше учасників. */
+  const SENIOR = [[10, 60, 'M1'], [30, 300, 'M5'], [60, 900, 'M15'], [120, 1800, 'M30'], [300, 3600, 'H1'], [900, 14400, 'H4'], [3600, 86400, 'D1']];
+  const seniorOf = (P) => { const s = SENIOR.find((x) => P <= x[0]); return s ? { P: s[1], name: s[2] } : null; };
+
+  const LINE = { n: 5, ema: 3 }; // динамічна лінія: крайня тінь за n свічок, згладжена за ema свічок
 
   const max = Math.max, min = Math.min, abs = Math.abs;
   const up = (c) => c.c > c.o, down = (c) => c.c < c.o;
@@ -286,6 +301,12 @@ const module = undefined;
       this.dir = 0;
       this.hi = null; // останній підтверджений верх
       this.lo = null;
+      this.soft = { lo: 0, hi: 0 };
+      this.line = []; // динамічна лінія: {lo по мінімумах, hi по максимумах, d: 1 ріст / -1 падіння}
+      this.bounces = []; // {i, p, side: 1 від нижньої / -1 від верхньої, ok: 1 відбій / -1 пробій / 0 ще триває}
+      this.pools = []; // ліквідність за екстремумами: BSL зверху, SSL знизу
+      this.senior = this.o.senior ? new Engine({ view: 150, lite: true }) : null;
+      this.big = null; // незакрита свічка старшого таймфрейму
     }
 
     get last() { return this.c.length - 1; }
@@ -301,7 +322,72 @@ const module = undefined;
       this._pivot(i);
       this._break(i);
       this._fvg(i);
+      if (this.o.lite) return;
       this._pattern(i);
+      this._line(i);
+      this._pools(i);
+      if (this.senior) this._senior(c);
+    }
+
+    /* Складаємо старшу свічку з молодших. Рівні рахуємо тільки за закритими, найперша може бути обрізана. */
+    _senior(c) {
+      const P = this.o.senior, t = Math.floor(c.t / P) * P, b = this.big;
+      if (b && b.t === t) { b.h = max(b.h, c.h); b.l = min(b.l, c.l); b.c = c.c; return; }
+      if (b && b.whole) this.senior.push({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c });
+      this.big = { t, o: c.o, h: c.h, l: c.l, c: c.c, whole: !!b };
+    }
+
+    /*
+     * Динамічна лінія по самих свічках: знизу йде по мінімумах (підтримка), зверху по максимумах.
+     * Беремо крайню тінь за кілька останніх свічок і згладжуємо. Якщо свічка пішла далі, лінія лягає точно на кінчик її тіні.
+     * Минулі точки не перемальовуються.
+     */
+    _line(i) {
+      const cs = this.c, c = cs[i], a = this.atr[i], prev = this.line[i - 1], out = { lo: 0, hi: 0, d: prev ? prev.d : 1 };
+      for (const side of [1, -1]) {
+        const key = side > 0 ? 'lo' : 'hi';
+        let m = side > 0 ? c.l : c.h;
+        const tip = m;
+        for (let j = max(0, i - LINE.n + 1); j < i; j++) m = side > 0 ? min(m, cs[j].l) : max(m, cs[j].h);
+        const e = prev ? this.soft[key] + (m - this.soft[key]) * 2 / (LINE.ema + 1) : m;
+        this.soft[key] = out[key] = side > 0 ? min(e, tip) : max(e, tip);
+        if (!prev) continue;
+        const was = prev[key];
+        if ((c.c - was) * side < 0) out.d = -side; // свічка закрилась за лінією: рух змінився
+        for (const b of this.bounces) {
+          if (b.ok || b.side !== side) continue;
+          if ((c.c - b.p) * side < -0.3 * b.a) b.ok = -1;
+          else if (i > b.i && ((side > 0 ? c.h : c.l) - b.p) * side >= 1.2 * b.a) b.ok = 1;
+        }
+        // дотик: ціна прийшла до лінії здалеку, а не повзла по ній
+        const last = this.bounces.filter((b) => b.side === side).pop();
+        if (i >= 20 && (tip - was) * side <= 0.15 * a && (c.c - was) * side > -0.3 * a && (cs[i - 1].c - was) * side > 0.4 * a && (!last || i - last.i > 2)) this.bounces.push({ i, p: was, side, a, ok: 0 });
+      }
+      this.line.push(out);
+      if (this.bounces.length > 300) this.bounces.splice(0, 100);
+    }
+
+    /*
+     * Ліквідність: за помітним екстремумом стоять стопи. Над верхами BSL, під низами SSL.
+     * Сильний пул: верх, вищий за 10 свічок зліва й 5 справа, або кілька верхів в одній ціні.
+     * Зняття: тінь зайшла за екстремум. Після цього пул відпрацьований.
+     */
+    _pools(i) {
+      const c = this.c, x = c[i], a = this.atr[i], k = i - 5;
+      for (const q of this.pools) {
+        if (q.swept !== null || i <= q.i || (x[q.k > 0 ? 'h' : 'l'] - q.p) * q.k <= 0) continue;
+        q.swept = i;
+        q.back = (x.c - q.p) * q.k <= 0; // закрились назад: стопи зібрали й розвернулись
+      }
+      if (k >= 10) for (const s of [1, -1]) {
+        const v = (j) => (s > 0 ? c[j].h : -c[j].l);
+        let ok = true;
+        for (let j = k - 10; j <= i && ok; j++) if (j !== k && (v(j) > v(k) || (j < k && v(j) === v(k)))) ok = false;
+        if (!ok) continue;
+        const p = v(k) * s, same = this.pools.find((q) => q.k === s && q.swept === null && abs(q.p - p) <= 0.2 * a);
+        if (same) { same.n++; same.p = s > 0 ? max(same.p, p) : min(same.p, p); } else this.pools.push({ k: s, p, i: k, t: c[k].t, n: 1, swept: null, back: false });
+      }
+      if (this.pools.length > 200) this.pools = this.pools.filter((q) => q.swept === null || i - q.swept < 60).slice(-150);
     }
 
     /** Новий тик усередині свічки, що ще не закрилась. Повертає сигнал, якщо він з'явився саме зараз. */
@@ -384,9 +470,7 @@ const module = undefined;
       }
       if (isH) this._swing(k, c[k].h, 1);
       if (isL) this._swing(k, c[k].l, -1);
-      if (isH || isL) {
-        this._shapes(i);
-      }
+      if ((isH || isL) && !this.o.lite) this._shapes(i);
     }
 
     /* місцевий екстремум: вищий (нижчий) за дві свічки з кожного боку */
@@ -403,7 +487,7 @@ const module = undefined;
       if (L) this.tips.push({ i: k, p: c[k].l, k: -1 });
       if (this.tips.length > 500) this.tips.splice(0, 250);
       this._levels(i);
-      this._channel(i);
+      if (!this.o.lite) this._channel(i);
     }
 
     _swing(k, p, kind) {
@@ -444,11 +528,11 @@ const module = undefined;
       }
       if (k < 0) return;
       let t = c[k].h, b = c[k].l;
-      if (t - b > 1.3 * a) { if (dir > 0) t = c[k].o; else b = c[k].o; }
+      if (t - b > (this.o.lite ? 0.8 : 1.3) * a) { if (dir > 0) t = c[k].o; else b = c[k].o; }
       if (t - b < 0.05 * a || this.zones.some((z) => z.kind === 'OB' && z.i0 === k && z.dir === dir)) return;
       const last = c[i];
       if (dir > 0 ? last.c <= t : last.c >= b) return;
-      this.zones.push({ kind: 'OB', dir, top: t, bot: b, i0: k, t0: c[k].t, at: i, touched: null, dead: null, ext: this._extSince(k + 1, i, dir, dir > 0 ? t : b) });
+      this.zones.push({ kind: 'OB', dir, top: t, bot: b, i0: k, t0: c[k].t, at: i, size: (t - b) / a, imp: move / a, touched: null, dead: null, ext: this._extSince(k + 1, i, dir, dir > 0 ? t : b) });
     }
 
     _extSince(f, i, dir, edge) {
@@ -461,7 +545,7 @@ const module = undefined;
       if (i < 3) return;
       const a = this.atr[i], x = this.c[i - 2], y = this.c[i - 1], z = this.c[i];
       const put = (dir, b, t) => this.zones.push({
-        kind: 'FVG', dir, top: t, bot: b, i0: i - 1, t0: y.t, at: i, touched: null, dead: null,
+        kind: 'FVG', dir, top: t, bot: b, i0: i - 1, t0: y.t, at: i, size: (t - b) / a, imp: abs(y.c - y.o) / a, touched: null, dead: null,
         ext: dir > 0 ? z.h - t : b - z.l,
       });
       if (z.l - x.h >= this.o.fvgMin * a && up(y)) put(1, x.h, z.l);
@@ -495,8 +579,8 @@ const module = undefined;
         // тонку зону розширюємо в бік тіл, край із дотиками лишається на місці
         const thick = 0.3 * a - (hi - lo), lows = hit.filter((t) => t.k < 0).length * 2 >= hit.length;
         if (thick > 0) { if (lows) hi += thick; else lo -= thick; }
-        const p = (lo + hi) / 2;
-        all.push({ p, lo, hi, n: hit.length, cross, first, t0: this.c[first].t, lastI, tips: hit });
+        const p = (lo + hi) / 2, at = hit.reduce((s, t) => s + t.p, 0) / hit.length; // at: ціна самого рівня, середня всіх дотиків
+        all.push({ p, at, lo, hi, n: hit.length, cross, first, t0: this.c[first].t, lastI, tips: hit });
       }
       // з рівнів, що накладаються, лишаємо той, де дотиків більше
       all.sort((x, y) => y.n - y.cross - (x.n - x.cross) || y.lastI - x.lastI);
@@ -630,6 +714,7 @@ const module = undefined;
       let best = null;
       const both = {};
       for (const p of patternsAt(cs, k, this.atrNow())) {
+        if (this.o.top && !p.top) continue;
         p.i = i;
         p.place = this.placeOf(i, p.n, p.dir, extra);
         if (!p.ctx && !p.place) continue;
@@ -667,27 +752,43 @@ const module = undefined;
     }
 
     /** Найближчі підтримка (нижче ціни) та опір (вище): тільки рівні з 2+ дотиками. Трохи дальший, але сильніший рівень має перевагу. */
-    supportResistance(price) {
+    supportResistance(price, least) {
       const a = this.atrNow() || 1;
       const find = (k) => {
-        const cost = (l) => abs(l.p - price) / a - 0.5 * (l.n - 2);
-        return this.levels.filter((l) => (l.p - price) * k > 0).sort((x, y) => cost(x) - cost(y))[0] || null;
+        const cost = (l) => abs(l.at - price) / a - 0.5 * (l.n - 2);
+        return this.levels.filter((l) => (l.at - price) * k > 0 && l.n >= (least || 2)).sort((x, y) => cost(x) - cost(y))[0] || null;
       };
       return { support: find(-1), resistance: find(1) };
     }
 
+    /** Міцна зона на свічці i: великий FVG після сильної свічки, не старший за 40 свічок і не чіпаний до неї; ордер-блок перед рухом від 2,2 ATR. */
+    solid(z, i) {
+      return z.kind === 'FVG' ? z.size >= 0.3 && z.imp >= 1.2 && (z.touched === null || z.touched === i) && i - z.at <= 40 : z.imp >= 2.2;
+    }
+
     /** Зони для показу: живі, найближчі до ціни. */
-    visibleZones(price, nFvg, nOb) {
-      const a = this.atrNow();
+    visibleZones(price, nFvg, nOb, strong) {
+      const a = this.atrNow(), i = this.last;
+      const good = (z) => !strong || (this.solid(z, i) && (z.kind === 'OB' || z.touched === null));
       const pick = (kind, dir, n) => {
         const out = [];
-        const list = this.zones.filter((z) => z.kind === kind && z.dir === dir && z.dead === null && (z.touched === null || dist(z, price) < a))
+        const list = this.zones.filter((z) => z.kind === kind && z.dir === dir && z.dead === null && (z.touched === null || dist(z, price) < a) && good(z))
           .sort((x, y) => dist(x, price) - dist(y, price));
         // зони, що накладаються, показуємо один раз
         for (const z of list) if (out.length < n && !out.some((q) => z.bot < q.top && z.top > q.bot)) out.push(z);
         return out;
       };
       return [].concat(pick('OB', 1, nOb), pick('OB', -1, nOb), pick('FVG', 1, nFvg), pick('FVG', -1, nFvg));
+    }
+
+    /** Ліквідність для показу: до двох ще не знятих пулів з кожного боку (рівні екстремуми важливіші) і щойно зняті. */
+    liquidity(price) {
+      const a = this.atrNow() || 1, out = [];
+      for (const k of [1, -1]) {
+        const cost = (q) => abs(q.p - price) / a - 1.5 * (q.n - 1);
+        out.push(...this.pools.filter((q) => q.k === k && q.swept === null && (q.p - price) * k > 0 && abs(q.p - price) < 10 * a).sort((x, y) => cost(x) - cost(y)).slice(0, 2));
+      }
+      return out.concat(this.pools.filter((q) => q.swept !== null && this.last - q.swept < 12).slice(-2));
     }
 
     /** Найближча зона, куди ціна може прийти з сигналом. */
@@ -706,7 +807,249 @@ const module = undefined;
   const dist = (z, p) => (p > z.top ? p - z.top : p < z.bot ? z.bot - p : 0);
   const lineAt = (l, i) => l.p + l.k * (i - l.i);
 
-  return { Engine, patternsAt, lineAt, DEFAULTS };
+  return { Engine, patternsAt, lineAt, seniorOf, DEFAULTS };
+});
+
+/*
+ * Сигнальник: стратегії та сетапи з чіткими правилами. Рішення тільки після закриття свічки.
+ *
+ * GOOD   — повернення ціни після надто різкого руху.
+ * SETUPS — ціна стрімко дійшла до опори, намальованої на графіку: рівня, зони, ліквідності.
+ * EXTRA  — популярні стратегії з YouTube та форумів. Правила реалізовані чесно, але переваги вони не мають.
+ *          За замовчуванням вимкнені, відсоток із перевірки (M5) показано поруч.
+ *
+ * Відсотки рахують tools/strategies.js і tools/edge.js: реальний форекс 2020–2026, 8 валютних пар.
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.PMSignals = factory();
+})(window, function () {
+  'use strict';
+
+  const max = Math.max, min = Math.min, abs = Math.abs, sign = Math.sign;
+
+  /*
+   * Виміряна перевага: правило → таймфрейм у хвилинах → [відсоток вгаданих, час угоди у свічках].
+   * Немає запису — на цьому таймфреймі переваги не видно, і правило там мовчить. Таблицю рахує tools/edge.js.
+   */
+  const EDGE = {
+    run3: { 1: [54.2, 2], 2: [54.5, 3], 3: [55.4, 1], 5: [54.4, 1], 10: [56, 1], 15: [53.7, 1] },
+    heat: { 1: [55.3, 3], 2: [54.8, 5], 3: [56.5, 1], 5: [55.1, 2], 10: [52.7, 1], 15: [54.3, 1] },
+    big3: { 1: [55.1, 2], 2: [53.3, 1], 3: [54.7, 1], 5: [54.8, 1], 10: [52.5, 1], 15: [53.4, 1] },
+    move4: { 1: [54.6, 2], 2: [54, 5], 3: [55.1, 1], 5: [53.3, 1], 10: [53.5, 1], 15: [53.2, 1] },
+    band: { 1: [53.6, 2], 2: [54.1, 2], 3: [54.3, 2], 5: [54.2, 2], 10: [54.3, 1], 15: [53.4, 1] },
+    liq: { 1: [53.2, 2], 2: [53.7, 3], 3: [53.8, 2], 5: [54.2, 1], 10: [54.1, 1], 15: [53.3, 1] },
+    clusterBig: { 1: [53.4, 2], 2: [52.9, 1], 3: [53.3, 1], 5: [53.8, 1] },
+    obfvg: { 2: [52.9, 1], 3: [55, 2], 5: [53.8, 1] },
+    poolZone: { 1: [53.4, 2], 2: [53.1, 3], 3: [52.9, 1], 5: [53.7, 1] },
+    cluster: { 3: [53, 1], 5: [52.8, 1] },
+    levelZone: { 1: [52.8, 2], 2: [52.6, 3], 5: [52.6, 1] },
+    levelPattern: { 3: [53.3, 1] },
+    zonePattern: { 3: [53.2, 2], 5: [52.6, 1] },
+    poolPattern: { 3: [53.1, 2], 5: [52.6, 1] },
+    clusterPattern: { 3: [53.1, 2] },
+  };
+  const TIME = { 60: 120, 120: 240, 180: 180, 300: 300, 600: 600, 900: 900 }; // таймфрейми сигнальника; час — для популярних стратегій без власного запису
+  const edge = (id, P) => (EDGE[id] && EDGE[id][P / 60]) || null;
+
+  /*
+   * x — закрита свічка та все, що відомо на її закритті:
+   * s колір (1/-1), body тіло в середніх розмахах (ATR 14 до цієї свічки), run свічок одного кольору поспіль,
+   * move рух за 3 свічки в ATR, z відстань від середньої 20 свічок у відхиленнях, rsi RSI(7) у бік руху, far закриття за екстремумом 50 свічок.
+   */
+  const GOOD = [
+    { id: 'run3', name: 'Ривок із трьох', rule: '3+ свічки одного кольору, остання від 2 середніх свічок', test: (x) => (x.run >= 3 && x.body >= 2 ? -x.s : 0) },
+    { id: 'heat', name: 'Перегрів', rule: 'Велика свічка від 2 середніх, RSI(7) вище 90 чи нижче 10', test: (x) => (x.body >= 2 && x.rsi > 90 ? -x.s : 0) },
+    { id: 'big3', name: 'Ривок', rule: 'Тіло свічки від 3 середніх свічок', test: (x) => (x.body >= 3 ? -x.s : 0) },
+    { id: 'move4', name: 'Розгін', rule: 'За 3 свічки ціна пройшла від 4 середніх свічок', test: (x) => (x.move >= 4 ? -x.s : 0) },
+    { id: 'band', name: 'За смугою', rule: 'Закриття за 2,5 смуги Боллінджера, RSI(7) вище 80 чи нижче 20', test: (x) => (x.z >= 2.5 && x.rsi > 80 ? -x.s : 0) },
+    { id: 'liq', name: 'Ривок за ліквідність', rule: 'Сильна свічка закрилась за максимумом чи мінімумом 50 свічок', test: (x) => (x.far && x.body >= 1.5 ? -x.s : 0) },
+  ];
+
+  const EXTRA = [
+    { id: 'three', pct: 51.5, name: '3 свічки одного кольору', rule: 'Рівно 3 поспіль, вхід у протилежний бік', test: (x) => (x.run === 3 ? -x.s : 0) },
+    { id: 'line', pct: 49.4, name: 'Відбій від динамічної лінії', rule: 'Тінь торкнулась лінії, свічка закрилась від неї', test: (x, e, i) => {
+      const b = e.bounces[e.bounces.length - 1];
+      return b && b.i === i && b.side === x.s ? x.s : 0;
+    } },
+    { id: 'senior', pct: 48.7, name: 'Відбій від старшого рівня', rule: 'Тінь зайшла в рівень старшого таймфрейму, закриття назад', test: (x, e) => {
+      for (const l of e.senior ? e.senior.levels : []) {
+        if (x.s > 0 && x.c.l <= l.hi && x.c.l >= l.lo - 0.3 * x.a && x.c.c > l.hi && x.p.c > l.hi) return 1;
+        if (x.s < 0 && x.c.h >= l.lo && x.c.h <= l.hi + 0.3 * x.a && x.c.c < l.lo && x.p.c < l.lo) return -1;
+      }
+      return 0;
+    } },
+    { id: 'sweep', pct: 51, name: 'Зняття ліквідності', rule: 'Тінь зняла BSL чи SSL, свічка закрилась назад', test: (x, e, i) => {
+      const q = e.pools.find((p) => p.swept === i && p.back);
+      return q ? -q.k : 0;
+    } },
+    { id: 'zone', pct: 48.8, name: 'Ретест FVG чи ордер-блоку', rule: 'Перший дотик до зони, свічка закрилась у її бік', test: (x, e, i) => {
+      const z = e.zones.find((q) => q.touched === i && q.dead === null && q.dir === x.s);
+      return z ? z.dir : 0;
+    } },
+    { id: 'bos', pct: 47.7, name: 'Злам структури', rule: 'Закриття за останнім верхом чи низом, вхід за рухом', test: (x, e, i) => {
+      const b = e.breaks[e.breaks.length - 1];
+      return b && b.i === i ? b.dir : 0;
+    } },
+    { id: 'pattern', pct: 51.1, name: 'Патерн біля рівня', rule: 'Топ-патерн біля зони, рівня чи каналу', test: (x, e, i) => {
+      const p = e.patterns[e.patterns.length - 1];
+      return p && p.i === i && p.top && p.place ? p.dir : 0;
+    } },
+    { id: 'box', pct: 47.6, name: 'Коробка 5 свічок', rule: 'Закриття за межами попередніх 5 свічок, вхід за рухом', test: (x) => (x.out ? x.s : 0) },
+  ];
+
+  /*
+   * Інструменти розмітки, що підтверджують вхід у бік d: саме ця свічка дійшла до опори. Лише те, що видно на графіку: рівні від 3 дотиків, рівні та зони старшого таймфрейму, міцні зони.
+   * Для входу вгору опора знизу, для входу вниз — зверху.
+   */
+  const TOOLS = { pool: 'ліквідність', old: 'старший рівень', level: 'рівень', ob: 'OB', fvg: 'FVG', line: 'лінія', channel: 'канал', pattern: 'патерн' };
+  function confirm(e, i, d, c) {
+    const a = e.atr[i - 1], tip = d > 0 ? c.l : c.h, from = e.c[i - 1].c, out = [];
+    const at = (edge) => (from - edge) * d > 0 && (tip - edge) * d <= 0.1 * a;
+    const zone = (kind) => (z) => z.kind === kind && z.dir === d && z.i0 < i - 1 && (z.dead === null || z.dead === i) && e.solid(z, i) && at(d > 0 ? z.top : z.bot);
+    const old = e.senior, was = e.line[i - 1], ch = e.channel, side = ch && (d > 0 ? ch.low : ch.high), p = e.patterns[e.patterns.length - 1];
+    if (e.pools.some((q) => q.k === -d && (q.swept === null || q.swept === i) && (tip - q.p) * d < 0)) out.push('pool');
+    if (old && old.levels.some((l) => l.n >= 2 && at(d > 0 ? l.hi : l.lo))) out.push('old');
+    if (e.levels.some((l) => l.n >= 3 && at(d > 0 ? l.hi : l.lo))) out.push('level');
+    for (const k of ['OB', 'FVG']) if (e.zones.some(zone(k)) || (old && old.zones.some((z) => z.kind === k && z.dir === d && z.dead === null && old.solid(z, old.last) && at(d > 0 ? z.top : z.bot)))) out.push(k.toLowerCase());
+    if (was && at(d > 0 ? was.lo : was.hi)) out.push('line');
+    if (side && at(side.p + side.k * (i - side.i))) out.push('channel');
+    if (p && p.i === i && p.dir === d && p.top) out.push('pattern');
+    return out;
+  }
+
+  /*
+   * Сетапи: сигнал від самої розмітки. Ціна дійшла до опори (рівень, зона, ліквідність) і показала реакцію.
+   * at — до чого дійшла саме ця свічка, near — до чого дійшла за останні 3 свічки, p — патерн у бік входу, back — свічка закрилась у бік входу.
+   */
+  const any = (set, ...k) => k.some((q) => set.includes(q));
+  const ZONE = ['ob', 'fvg'], LEVEL = ['level', 'old'];
+  const SETUPS = [
+    { id: 'clusterBig', name: 'Три опори, сильна свічка', rule: 'Велика свічка влетіла одразу в три інструменти', test: (q) => q.m >= 3 && !q.back && q.body >= 1.2 },
+    { id: 'obfvg', name: 'OB + FVG', rule: 'Ціна прийшла в ордер-блок і FVG одночасно', test: (q) => any(q.at, 'ob') && any(q.at, 'fvg') },
+    { id: 'poolZone', name: 'Ліквідність + зона', rule: 'Зняла BSL чи SSL прямо в OB чи FVG', test: (q) => any(q.at, 'pool') && any(q.at, ...ZONE) },
+    { id: 'cluster', name: 'Три опори', rule: 'Одна свічка дійшла до трьох інструментів', test: (q) => q.m >= 3 },
+    { id: 'levelZone', name: 'Рівень + зона', rule: 'Рівень і OB чи FVG в одному місці', test: (q) => any(q.at, ...LEVEL) && any(q.at, ...ZONE) },
+    { id: 'levelPattern', name: 'Рівень + патерн', rule: 'Дійшла до рівня й дала патерн із топ-15', test: (q) => q.p && any(q.near, ...LEVEL) },
+    { id: 'zonePattern', name: 'Зона + патерн', rule: 'Дійшла до OB чи FVG і дала патерн із топ-15', test: (q) => q.p && any(q.near, ...ZONE) },
+    { id: 'poolPattern', name: 'Ліквідність + патерн', rule: 'Зняла BSL чи SSL і дала патерн із топ-15', test: (q) => q.p && any(q.near, 'pool') },
+    { id: 'clusterPattern', name: 'Три опори + патерн', rule: 'Дійшла до трьох інструментів і дала патерн', test: (q) => q.p && q.nm >= 3 },
+  ];
+  const RUSH = 4; // ціна має прийти до опори стрімко: від 4 середніх свічок за останні 6; повільний підхід не працює
+
+  const WEAK = ['line', 'pattern']; // показуємо, але у збіги не рахуємо: на відсоток вони не впливають
+
+  /* скільки ціна пройшла до опори за останні 6 свічок */
+  const rush = (e, i, d, c) => {
+    let far = d > 0 ? c.h : c.l;
+    for (let j = i - 5; j < i; j++) far = d > 0 ? max(far, e.c[j].h) : min(far, e.c[j].l);
+    return (far - (d > 0 ? min(c.l, e.c[i - 1].l) : max(c.h, e.c[i - 1].h))) * d;
+  };
+  const strong = (set) => set.filter((k) => !WEAK.includes(k));
+  /* усе, що сетапам треба знати про свічку c для входу в бік d; past — до чого ціна дійшла на двох попередніх свічках */
+  function view(e, i, d, x, at, past) {
+    const near = [...new Set(at.concat(...past))];
+    return { at, near, m: strong(at).length, nm: strong(near).length, p: at.includes('pattern'), back: x.s === d, body: x.body, rush: rush(e, i, d, x.c) / x.a };
+  }
+
+  class Desk {
+    /** eng: рушій; P: секунд у свічці; on: множина увімкнених стратегій */
+    constructor(eng, P, on) {
+      this.e = eng; this.P = P; this.on = on;
+      this.exp = TIME[P] || 0;
+      this.u = 0; this.v = 0; // RSI
+      this.past = { 1: [[], []], '-1': [[], []] }; // до чого ціна дійшла на двох попередніх свічках, окремо для входу вгору і вниз
+      this.list = []; // сигнали на історії: {i, t, dir, ids, price, exp, r}
+    }
+
+    /* все, що треба правилам, для свічки c з номером i */
+    _x(c, i, u, v) {
+      const cs = this.e.c, a = this.e.atr[i - 1];
+      if (i < 51 || !a) return null;
+      const s = sign(c.c - c.o), p = cs[i - 1];
+      if (!s) return null;
+      let m = c.c, q = 0, run = 1, hi = -Infinity, lo = Infinity, bh = -Infinity, bl = Infinity;
+      for (let j = i - 19; j < i; j++) m += cs[j].c;
+      m /= 20;
+      for (let j = i - 19; j < i; j++) q += (cs[j].c - m) ** 2;
+      q = Math.sqrt((q + (c.c - m) ** 2) / 20);
+      while (sign(cs[i - run].c - cs[i - run].o) === s && run < 20) run++;
+      for (let j = i - 50; j < i; j++) { hi = max(hi, cs[j].h); lo = min(lo, cs[j].l); }
+      for (let j = i - 5; j < i; j++) { bh = max(bh, cs[j].h); bl = min(bl, cs[j].l); }
+      const r = (100 * u) / (u + v || 1);
+      return {
+        c, p, a, s, run, body: abs(c.c - c.o) / a, move: ((c.c - cs[i - 3].c) * s) / a, z: q ? ((c.c - m) * s) / q : 0,
+        rsi: s > 0 ? r : 100 - r, far: s > 0 ? c.c > hi : c.c < lo, out: s > 0 ? c.c > bh && p.c <= bh : c.c < bl && p.c >= bl,
+      };
+    }
+
+    _rsi(c, i) {
+      const d = i ? c.c - this.e.c[i - 1].c : 0;
+      return [this.u + (max(d, 0) - this.u) / 7, this.v + (max(-d, 0) - this.v) / 7];
+    }
+
+    /* усі правила, що спрацювали на свічці x: {q, dir, kind}; at — інструменти для обох напрямків */
+    _hits(x, i, at, all) {
+      const hit = [];
+      for (const q of all) { const dir = this.on.has(q.id) && q.test(x, this.e, i); if (dir) hit.push({ q, dir }); }
+      for (const d of [1, -1]) {
+        const v = view(this.e, i, d, x, at[d], this.past[d]);
+        if (v.rush >= RUSH) for (const q of SETUPS) if (this.on.has(q.id) && q.test(v)) hit.push({ q, dir: d });
+      }
+      return hit;
+    }
+
+    _fire(x, i, at, all) {
+      const hit = this._hits(x, i, at, all).filter((h) => EXTRA.includes(h.q) || edge(h.q.id, this.P));
+      if (!hit.length || hit.some((h) => h.dir !== hit[0].dir)) return null; // правила сперечаються: сигналу немає
+      const good = hit.filter((h) => !EXTRA.includes(h.q)), pct = (h) => (good.length ? edge(h.q.id, this.P)[0] : h.q.pct), main = (good.length ? good : hit).reduce((a, b) => (pct(b) > pct(a) ? b : a));
+      // power — скільки перевірених правил збіглось: стратегій і сетапів разом
+      return { dir: main.dir, ids: [main.q.id].concat(hit.filter((h) => h !== main).map((h) => h.q.id)), name: main.q.name, pct: pct(main), exp: good.length ? edge(main.q.id, this.P)[1] * this.P : this.exp, power: good.length, tools: at[main.dir], x };
+    }
+
+    _at(i, c) { return { 1: confirm(this.e, i, 1, c), '-1': confirm(this.e, i, -1, c) }; }
+
+    /** Свічка i закрилась (рушій її вже порахував). Повертає сигнал або null. */
+    close(i) {
+      const c = this.e.c[i];
+      [this.u, this.v] = this._rsi(c, i);
+      for (let k = this.list.length - 1; k >= 0 && !this.list[k].done; k--) this._settle(this.list[k], i);
+      const x = this.exp && this._x(c, i, this.u, this.v);
+      if (!x) { this.past = { 1: [[], this.past[1][0]], '-1': [[], this.past[-1][0]] }; return null; }
+      const at = this._at(i, c), s = this._fire(x, i, at, GOOD.concat(EXTRA));
+      for (const d of [1, -1]) this.past[d] = [at[d], this.past[d][0]];
+      if (!s) return null;
+      const last = this.list[this.list.length - 1];
+      if (last && last.dir === s.dir && i - last.i < last.exp / this.P) return null; // та сама угода ще триває
+      Object.assign(s, { i, t: c.t + this.P, t0: c.t, price: c.c, r: null, done: false });
+      this.list.push(s);
+      return s;
+    }
+
+    _settle(s, i) {
+      if (i < s.i + s.exp / this.P) return;
+      const end = this.e.c[s.i + s.exp / this.P];
+      s.done = true;
+      s.r = this.e.c[i].t - s.t0 > s.exp + 2 * this.P || !end ? null : sign((end.c - s.price) * s.dir) || 0; // null: в історії розрив, ціни закриття немає
+    }
+
+    /** Свічка ще не закрилась, але правила вже виконуються: попередження, не сигнал. */
+    peek(c) {
+      const i = this.e.c.length;
+      if (!this.exp) return null;
+      const [u, v] = this._rsi(c, i), x = this._x(c, i, u, v);
+      return x && this._fire(x, i, this._at(i, c), GOOD);
+    }
+
+    /** Результат на завантаженій історії цього графіка. */
+    score(from) {
+      let win = 0, all = 0;
+      for (const s of this.list) if (s.r && (!s.power || s.pct >= from)) { all++; if (s.r > 0) win++; }
+      return { win, all };
+    }
+  }
+
+  return { GOOD, EXTRA, SETUPS, EDGE, TIME, TOOLS, edge, Desk };
 });
 
 /*
@@ -718,21 +1061,28 @@ const module = undefined;
   'use strict';
   if (window.__pocketMarkup) return;
 
-  const { Engine, lineAt } = window.PMEngine || PMEngine;
-  const VERSION = '1.4.0';
+  const { Engine, lineAt, seniorOf } = window.PMEngine || PMEngine;
+  const { GOOD, EXTRA, SETUPS, TIME, edge, Desk } = window.PMSignals || PMSignals;
+  const VERSION = '1.5.0';
 
   /* ---------- налаштування ---------- */
 
-  const DEF = { on: true, fvg: true, ob: true, levels: true, channel: true, structure: false, patterns: 'all', preview: true, shapes: false, signals: true, sound: true, exp: 'auto', minPower: 1 };
+  const DEF = { on: true, fvg: true, ob: true, levels: true, channel: true, structure: true, patterns: 'top', preview: true, shapes: false, signals: false, sound: true, exp: 'auto', minPower: 1,
+    strong: true, trail: true, edge: 'lo', senior: true, pools: true, desk: true, marks: true, otc: false, from: 0, plans: GOOD.concat(SETUPS).map((q) => q.id) };
   const KEY = 'pocket-markup-2';
   let cfg = Object.assign({}, DEF);
   try { Object.assign(cfg, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { /* приватний режим */ }
+  if (!cfg.v5) { // 1.5: сигнал лише після закриття свічки та лише найкращі патерни; решта вмикається в меню
+    cfg.signals = false; if (cfg.patterns !== 'off') cfg.patterns = 'top';
+    cfg.v5 = true;
+  }
+  if (!Array.isArray(cfg.plans)) cfg.plans = DEF.plans.slice();
   if (cfg.exp === 0 && !cfg.expSet) cfg.exp = 'auto'; // раніше за замовчуванням була «1 свеча»
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) { /* приватний режим */ } };
 
   const C = {
     up: '#2fd18b', down: '#ff5d6c', obUp: '#4da3ff', obDown: '#ff9f43',
-    level: '#ffe14d', channel: '#b79bff', marker: '#ffffff', muted: '#8fa0b8', bg: 'rgba(14,18,28,.92)',
+    level: '#ffe14d', pool: '#63dcff', channel: '#b79bff', marker: '#ffffff', muted: '#8fa0b8', bg: 'rgba(14,18,28,.92)',
   };
   const FONT = '600 10px -apple-system, "SF Pro Text", "Noto Sans", sans-serif';
   const FONT_P = '600 11px -apple-system, "SF Pro Text", "Noto Sans", sans-serif';
@@ -762,7 +1112,7 @@ const module = undefined;
 
   let chart = null; // {comp, plot, canvas}
   let cv = null, g = null, W = 0, H = 0, DPR = 1;
-  let eng = null, feed = null, liveLog = [];
+  let eng = null, desk = null, feed = null, liveLog = [];
   let sig = '', dirty = true, note = '';
   const perf = { calc: 0, draw: 0, ticks: 0, tickAt: 0 };
 
@@ -787,7 +1137,27 @@ const module = undefined;
       requestAnimationFrame(loop);
       chart.off = () => { alive = false; };
     }
+    const undo = chart.off, back = steady(found.plot);
+    chart.off = () => { undo(); back(); };
     feed = null;
+  }
+
+  /*
+   * Коли зліва додається історія, платформа зсуває картинку на довжину нових даних і помиляється приблизно на свічку.
+   * Ставимо точний зсув, щоб графік стояв на місці.
+   */
+  function steady(plot) {
+    const add = plot.addPoints, pm = plot.pointsManager, mv = plot.shiftAnimator;
+    if (typeof add !== 'function' || !mv || typeof mv.setToValue !== 'function') return () => {};
+    plot.addPoints = function (list) {
+      const was = pm.startPoint && pm.points.length ? pm.startPoint.time : 0, x = plot.shift, out = add.apply(this, arguments);
+      try {
+        const now = pm.startPoint.time;
+        if (was && now < was && list.length > 1) { const to = x + (was - now) * plot.secondWidth; mv.fromValue = to; mv.setToValue(to); }
+      } catch (e) { /* лишаємо зсув платформи */ }
+      return out;
+    };
+    return () => { delete plot.addPoints; };
   }
 
   /* Скрипт працює, а графіка немає: кажемо про це, щоб «нічого не видно» не було загадкою. */
@@ -826,6 +1196,9 @@ const module = undefined;
     const key = `${comp.props.symbol}|${P}`;
     const n = pts.length, lastPt = pts[n - 1];
 
+    if (feed && feed.key === key && pts[0].time < feed.t0) { // зліва довантажилась історія: місця зсунулись, розмітка та сама
+      feed.idx = idxAt(pts, feed.idxT - 1e-6) + 1; feed.t0 = pts[0].time; feed.n = 0; feed.more = true;
+    }
     const broken = !feed || feed.key !== key || feed.t0 !== pts[0].time || !pts[feed.idx] || Math.floor(pts[feed.idx].time / P) * P !== feed.open;
     if (broken) {
       if (!feed || feed.key !== key) { liveLog = []; banner = null; }
@@ -841,7 +1214,10 @@ const module = undefined;
       const o = Math.floor(pts[j].time / P) * P;
       if (o !== feed.open) {
         eng.push(bar(pts, start, j, feed.open));
-        start = j; feed.open = o; feed.idx = j;
+        const s = desk.close(eng.last);
+        // свічка закрилась щойно, на очах: після обриву зв'язку чи згортання Safari старих сигналів не показуємо
+        if (s && o === feed.open + P && lastPt.time - s.t < ENTER) onDesk(s, pts[j]);
+        start = j; feed.open = o; feed.idx = j; feed.idxT = pts[j].time;
       }
     }
     feed.form = bar(pts, feed.idx, n, feed.open);
@@ -850,6 +1226,7 @@ const module = undefined;
     const s = eng.tick(lastPt.value, lastPt.time);
     if (s) onSignal(s, P);
     feed.forming = formingNow();
+    feed.soon = soonNow();
     settle(pts);
     perf.ticks++; perf.calc = performance.now() - t0; perf.tickAt = t0;
     dirty = true;
@@ -867,18 +1244,21 @@ const module = undefined;
   }
 
   function rebuild(pts, P, key) {
-    eng = new Engine();
-    let a = 0, open = Math.floor(pts[0].time / P) * P, first = true;
-    for (let j = 1; j <= pts.length; j++) {
+    const old = seniorOf(P);
+    eng = new Engine({ senior: old ? old.P : 0, top: cfg.patterns === 'top' });
+    desk = new Desk(eng, P, new Set(cfg.plans));
+    // далі ніж MOST свічок назад рахувати немає сенсу: на телефоні це лише зайва робота
+    let a = Math.max(0, idxAt(pts, (Math.floor(pts[pts.length - 1].time / P) - MOST) * P)), open = Math.floor(pts[a].time / P) * P, first = true;
+    for (let j = a + 1; j <= pts.length; j++) {
       const o = j < pts.length ? Math.floor(pts[j].time / P) * P : null;
       if (o === open) continue;
       if (o === null) break;
-      if (!first) eng.push(bar(pts, a, j, open)); // найперша свічка може бути обрізана
+      if (!first) { eng.push(bar(pts, a, j, open)); desk.close(eng.last); } // найперша свічка може бути обрізана
       first = false;
       a = j; open = o;
     }
     const last = pts[pts.length - 1];
-    feed = { key, P, t0: pts[0].time, idx: a, open, n: pts.length, lastV: last.value, lastT: last.time, price: last.value, seen: performance.now(), form: bar(pts, a, pts.length, open) };
+    feed = { key, P, old, t0: pts[0].time, idx: a, idxT: pts[a].time, open, n: pts.length, lastV: last.value, lastT: last.time, price: last.value, seen: performance.now(), form: bar(pts, a, pts.length, open) };
     feed.forming = formingNow();
     settle(pts);
     dirty = true;
@@ -891,6 +1271,32 @@ const module = undefined;
     const p = eng.forming(feed.form), key = p ? p.id + p.dir : '';
     if (key !== feed.fKey) { feed.fKey = key; feed.fSince = feed.lastT; }
     return p && feed.lastT - feed.fSince >= Math.min(1.5, feed.P * 0.03) ? p : null;
+  }
+
+  /* Правила вже виконуються, але свічка ще не закрилась: «готуйся» в останній чверті її часу. */
+  function soonNow() {
+    const p = allowed() === '' && feed.lastT - feed.open >= feed.P * 0.75 ? desk.peek(feed.form) : null, d = p && p.pct >= cfg.from ? p.dir : 0;
+    if (d !== feed.sDir) { feed.sDir = d; feed.sSince = feed.lastT; }
+    return d && feed.lastT - feed.sSince >= 1.5 ? d : 0;
+  }
+
+  /*
+   * Старші рівні й перевірка стратегій потребують більше історії, ніж видно на екрані.
+   * Просимо її в самого графіка тією ж функцією, яку він викликає під час гортання назад: по одному запиту, з обмеженням.
+   */
+  const MOST = 1500;
+  let deep = { key: '', n: 0 };
+  function deepen() {
+    const plot = chart && chart.plot;
+    if (!chart || !feed || !cfg.on || document.hidden) return;
+    if (deep.key !== feed.key) deep = { key: feed.key, n: 0, t0: 0 };
+    const want = Math.min(1200, Math.max(600, feed.old ? (60 * feed.old.P) / feed.P : 0)), have = (feed.open - feed.t0) / feed.P;
+    const busy = typeof plot.hasLoadingRegions === 'function' && plot.hasLoadingRegions();
+    const over = have >= want || deep.n >= 10 || typeof plot.loadRegion !== 'function' || plot.enableLoadRegion === false;
+    if (over) { if (feed.more && !busy && eng.c.length < want) { feed = null; dirty = true; } return; } // усе завантажено: один перерахунок
+    if (busy || deep.t0 === feed.t0) { if (++deep.wait > 60) deep.n = 99; return; }
+    deep.t0 = feed.t0; deep.wait = 0; deep.n++;
+    try { plot.loadRegion(feed.t0); } catch (e) { deep.n = 99; }
   }
 
   /* ---------- час угоди та виплата з панелі платформи ---------- */
@@ -938,6 +1344,33 @@ const module = undefined;
     beep(s.dir);
   }
 
+  /* ---------- сигнальник ---------- */
+
+  const ENTER = 10; // стільки секунд після закриття свічки вхід ще має сенс: далі перевага тане
+  const pctOf = (s) => (isOtc() ? 50 : s.pct);
+  const one = (x) => x.toFixed(1).replace('.', ',').replace(',0', '');
+
+  const symbol = () => String((chart && chart.comp.props.symbol) || '');
+  const isOtc = () => /otc/i.test(symbol());
+  const FX = /^#?(AUD|CAD|CHF|EUR|GBP|JPY|NZD|USD){2}$/i;
+  /** '' — сигнали працюють, інакше пояснення, чому ні */
+  function allowed() {
+    if (!cfg.desk) return 'вимкнено';
+    if (!feed || !TIME[feed.P]) return 'лише на M1–M15';
+    if (isOtc()) return cfg.otc ? '' : 'на OTC переваги немає';
+    if (!FX.test(symbol())) return 'лише валютні пари';
+    return '';
+  }
+
+  function onDesk(s, pt) {
+    if (allowed() !== '' || (s.power && s.pct < cfg.from) || (!isOtc() && quiet(s.t))) return;
+    const pay = readPanel().payout, pct = pctOf(s);
+    const b = { t: pt.time, dir: s.dir, exp: s.exp, price: pt.value, power: s.power, plan: s, pct, poor: !!pay && pct <= 10000 / (100 + pay) };
+    liveLog.push(b); banner = b;
+    if (!b.poor) beep(b.dir);
+  }
+  const quiet = (t) => t % 86400 >= 72000 && t % 86400 < 82800; // 20–23 UTC: ринок тонкий, ці години не перевірені
+
   const idxAt = (pts, t) => {
     let a = 0, b = pts.length;
     while (a < b) { const m = (a + b) >> 1; if (pts[m].time <= t) a = m + 1; else b = m; }
@@ -953,7 +1386,7 @@ const module = undefined;
       const end = s.t + s.exp;
       const x = pts[idxAt(pts, end)];
       if (!x || end - x.time > 3) continue; // був обрив зв'язку: справжньої ціни закриття не знаємо
-      journal.push({ t: Math.round(s.t), a: feed.key, d: s.dir, e: s.exp, p: s.power, r: Math.sign((x.value - s.price) * s.dir) });
+      journal.push({ t: Math.round(s.t), a: feed.key, d: s.dir, e: s.exp, p: s.power, s: s.plan ? s.plan.ids[0] : undefined, r: Math.sign((x.value - s.price) * s.dir) });
       if (journal.length > 1000) journal = journal.slice(-1000);
       saveLog();
     }
@@ -1006,7 +1439,7 @@ const module = undefined;
     const now = feed ? feed.lastT + Math.min(2, (performance.now() - feed.seen) / 1000) : 0;
     const left = banner && feed ? Math.ceil(banner.t + banner.exp - now) : 0;
     // «входити зараз» показуємо лише перші секунди після дотику, далі лишається тільки лінія входу
-    const fresh = left > 0 && now - banner.t < Math.min(30, Math.max(5, feed.P * 0.1));
+    const fresh = left > 0 && now - banner.t < (banner.plan ? ENTER : Math.min(30, Math.max(5, feed.P * 0.1)));
     if (plot.currentServerTime !== srv) { srv = plot.currentServerTime; srvAt = performance.now(); }
     const stale = !!f && performance.now() - Math.max(f.seen, srvAt) > STALE;
     const s = f ? `${stale}|${plot.shift}|${plot.secondWidth}|${el.minVal}|${el.maxVal}|${el.height}|${el.bottomMarginPixels}|${left > 0}|${fresh}` : `off${note}`;
@@ -1041,14 +1474,18 @@ const module = undefined;
     g.save();
     g.beginPath(); g.rect(0, 0, W, floor); g.clip();
     g.font = FONT; g.textBaseline = 'middle';
-    const entry = cfg.signals && left > 0 && !stale ? placeEntry(view, taken, fresh) : null;
-    if (cfg.channel) drawChannel(view);
-    const levels = cfg.levels ? drawLevels(view) : [];
+    const entry = left > 0 && !stale && (banner.plan ? cfg.desk : cfg.signals) ? placeEntry(view, taken, fresh) : null;
+    const levels = (cfg.senior ? drawLevels(view, eng.senior) : []).concat(cfg.levels ? drawLevels(view, eng) : []);
     const zones = drawZones(view);
+    if (cfg.channel) drawChannel(view);
+    if (cfg.trail) drawLine(view);
+    const pools = cfg.pools ? drawPools(view) : [];
     if (cfg.shapes) drawShapes(view, taken);
     if (cfg.patterns !== 'off') drawPattern(view, taken, entry);
     labelZones(view, entry ? zones.filter((q) => q.z !== banner.zone) : zones, taken);
     labelLevels(view, levels, taken);
+    for (const q of pools) label(q.text, C.pool, q.spots, taken, { bare: true });
+    if (cfg.marks && allowed() === '') drawMarks(view, taken);
     if (cfg.structure) drawStructure(view, taken);
     if (entry) drawEntry(entry);
     g.restore();
@@ -1056,7 +1493,7 @@ const module = undefined;
   }
 
   /* місця, зайняті кнопками самої платформи: підписи туди не кладемо */
-  let held = [], heldAt = 0;
+  let held = [], heldAt = 0, words = [];
   function reserved() {
     const t = performance.now();
     if (t - heldAt > 1000) {
@@ -1066,8 +1503,16 @@ const module = undefined;
         const q = e.getBoundingClientRect();
         return { x: q.left - o.left - 3, y: q.top - o.top - 2, w: q.width + 6, h: q.height + 4 };
       }).filter((q) => q.w > 6 && q.y < H && q.y + q.h > 0);
+      // «Час закриття» платформа пише на самому графіку
+      const st = chart.plot.core.stage;
+      words = ((st && st.children) || []).flatMap((q) => q.children || []).filter((e) => typeof e.text === 'string' && typeof e.getBounds === 'function');
     }
     const out = held.slice(), { core, minMaxElement: m } = chart.plot;
+    for (const e of words) {
+      if (!e.visible || !e.parent) continue;
+      const q = e.getBounds();
+      if (q.y < 70 && q.x < W - 66 && q.width > 4) out.push({ x: q.x - 3, y: q.y - 1, w: q.width + 6, h: q.height + 2 });
+    }
     for (const id of m && core.dynamicGraphicsIndex ? [m.maxElementId, m.minElementId] : []) { // ціна максимуму й мінімуму на самому графіку
       const e = (core.dynamicGraphicsIndex[id] || {}).graphics;
       if (!e || !e.visible || typeof e.getBounds !== 'function') continue;
@@ -1140,25 +1585,76 @@ const module = undefined;
     g.restore();
   }
 
+  /* динамічна лінія по мінімумах свічок (за бажанням і по максимумах); крапки — підтверджені відбої */
+  function drawLine(v) {
+    const L = eng.line, from = Math.max(0, v.n - Math.ceil((v.nowX + 20) / (v.P * chart.plot.secondWidth)) - 1);
+    const on = (i, side) => cfg.edge === 'both' || (cfg.edge === 'turn' ? L[i].d === side : side > 0);
+    for (const side of [1, -1]) {
+      const key = side > 0 ? 'lo' : 'hi', col = side > 0 ? C.up : C.down, soft = Math.min(14, 0.5 * (v.Y(0) - v.Y(eng.atrNow()))) * side;
+      for (let i = from; i < v.n; i++) {
+        if (!on(i, side)) continue;
+        const pts = [];
+        for (; i < v.n && on(i, side); i++) pts.push([v.X(v.tOf(i)), v.Y(L[i][key])]);
+        if (i === v.n) pts.push([v.nowX + 6, pts[pts.length - 1][1]]);
+        const path = () => pts.forEach(([x, y], k) => (k ? g.lineTo(x, y) : g.moveTo(x, y)));
+        g.beginPath(); path(); // м'яка смуга з боку, де стоїть підтримка
+        for (let k = pts.length - 1; k >= 0; k--) g.lineTo(pts[k][0], pts[k][1] + soft);
+        g.fillStyle = rgba(col, 0.13); g.fill();
+        g.beginPath(); path(); g.strokeStyle = rgba(col, 0.95); g.lineWidth = 2; g.lineJoin = 'round'; g.stroke();
+      }
+    }
+    for (const b of eng.bounces) {
+      if (b.ok !== 1 || !on(b.i, b.side)) continue;
+      const x = v.X(v.tOf(b.i));
+      if (x < 0 || x > v.R) continue;
+      g.fillStyle = b.side > 0 ? C.up : C.down; g.strokeStyle = C.bg; g.lineWidth = 1.5;
+      g.beginPath(); g.arc(x, v.Y(L[b.i][b.side > 0 ? 'lo' : 'hi']), 3.5, 0, 7); g.fill(); g.stroke();
+    }
+  }
+
+  /* ліквідність: BSL над верхами, SSL під низами; зняту показуємо ще кілька свічок */
+  function drawPools(v) {
+    const out = [];
+    for (const q of eng.liquidity(v.f.price)) {
+      const gone = q.swept !== null, x0 = Math.max(0, v.X(q.t)), x1 = gone ? v.X(v.tOf(q.swept)) : v.R, y = v.Y(q.p);
+      if (x1 < 0 || x0 > v.R || y < 0 || y > v.floor) continue;
+      g.strokeStyle = rgba(C.pool, gone ? 0.5 : 0.9); g.lineWidth = q.n > 1 ? 2 : 1.3; g.setLineDash([2, 4]); g.lineCap = 'round';
+      g.beginPath(); g.moveTo(x0, y); g.lineTo(x1, y); g.stroke(); g.setLineDash([]); g.lineCap = 'butt';
+      const text = `${q.k > 0 ? 'BSL' : 'SSL'}${q.n > 1 ? ` ×${q.n}` : ''}${gone ? ' знято' : ''}`, a = q.k > 0 ? y - 15 : y + 1, b = q.k > 0 ? y + 1 : y - 15, R = gone ? x1 - 30 : v.R - 70;
+      out.push({ text, spots: [[R, a], [R - 60, a], [R, b], [R - 120, a], [R - 60, b], [Math.max(4, x0), a]] });
+    }
+    return out;
+  }
+
+  /* сигнали стратегій на історії: стрілка входу та результат */
+  function drawMarks(v, taken) {
+    for (const s of desk.list) {
+      if (!s.r || (s.power && s.pct < cfg.from)) continue;
+      const x = v.X(s.t0), c = eng.c[s.i];
+      if (x < 0 || x > v.R) continue;
+      const y = s.dir > 0 ? v.Y(c.l) + 10 : v.Y(c.h) - 9;
+      tiny(`${s.dir > 0 ? '↑' : '↓'}${s.r > 0 ? '✓' : '✗'}`, x, y, s.r > 0 ? C.up : C.down, taken);
+    }
+  }
+
   /* місця, де тінь торкнулась лінії чи рівня */
   function dots(v, tips, col) {
     g.fillStyle = col;
     for (const t of tips) { g.beginPath(); g.arc(v.X(v.tOf(t.i)), v.Y(t.p), 2, 0, 7); g.fill(); }
   }
 
-  /* підтримка й опір: такі самі зони, як FVG та OB; що більше дотиків, то яскравіше */
-  function drawLevels(v) {
-    const { support, resistance } = eng.supportResistance(v.f.price), out = [];
-    for (const [l, name] of [[resistance, 'Опір'], [support, 'Підтримка']]) {
+  /* підтримка й опір: рівень — одна лінія через точки дотику; старший таймфрейм товстіший */
+  function drawLevels(v, e) {
+    if (!e) return [];
+    const old = e !== eng, { support, resistance } = e.supportResistance(v.f.price, cfg.strong && !old ? 3 : 2), out = [], tf = old ? ` ${v.f.old.name}` : '';
+    for (const [l, name] of [[resistance, `Опір${tf}`], [support, `Підтримка${tf}`]]) {
       if (!l) continue;
-      const x0 = Math.max(-10, v.X(l.t0)), m = v.Y(l.p), y0 = Math.min(v.Y(l.hi), m - 4), y1 = Math.max(v.Y(l.lo), m + 4);
-      if (y1 < 0 || y0 > v.floor || x0 > v.R) continue;
-      const strong = l.n >= 3;
-      g.fillStyle = rgba(C.level, strong ? 0.2 : 0.11); g.fillRect(x0, y0, v.R - x0, y1 - y0);
-      g.strokeStyle = rgba(C.level, strong ? 0.85 : 0.5); g.lineWidth = 1;
-      g.strokeRect(x0, y0, v.R - x0, y1 - y0);
-      dots(v, l.tips, C.level);
-      out.push({ name, y0, y1, up: l === resistance });
+      const x0 = Math.max(-10, v.X(l.t0)), y = v.Y(l.at);
+      if (y < 0 || y > v.floor || x0 > v.R) continue;
+      g.strokeStyle = rgba(C.level, old || l.n >= 3 ? 0.95 : 0.65); g.lineWidth = old ? 2.5 : 1.5;
+      g.beginPath(); g.moveTo(x0, y); g.lineTo(v.R, y); g.stroke();
+      if (!old) dots(v, l.tips, C.level);
+      out.push({ name, y0: y, y1: y, up: l === resistance });
     }
     return out;
   }
@@ -1166,16 +1662,18 @@ const module = undefined;
   function labelLevels(v, levels, taken) {
     g.font = FONT;
     for (const { name, y0, y1, up } of levels) {
-      const R = v.R - g.measureText(name).width - 12, mid = (y0 + y1) / 2 - 7.5, out = up ? y0 - 15 : y1 + 1, back = up ? y1 + 1 : y0 - 15;
-      // спершу всередині зони, інакше одразу над чи під нею
-      const ys = y1 - y0 >= 12 ? [mid, out, back] : [out, back];
+      const R = v.R - g.measureText(name).width - 12, ys = up ? [y0 - 16, y1 + 2] : [y1 + 2, y0 - 16];
       label(name, C.level, ys.reduce((a, y, k) => a.concat([0, 40, 80, 130, 180].map((d) => [Math.max(4, R - d), y, k * 15 + d * 0.3])), []), taken, { bare: true });
     }
   }
 
   function drawZones(v) {
     const out = [], hot = banner && banner.zone;
-    for (const z of eng.visibleZones(v.f.price, cfg.fvg ? 1 : 0, cfg.ob ? 1 : 0)) {
+    const own = eng.visibleZones(v.f.price, cfg.fvg ? 1 : 0, cfg.ob ? 1 : 0, cfg.strong);
+    const big = cfg.senior && eng.senior ? eng.senior.visibleZones(v.f.price, cfg.fvg ? 1 : 0, cfg.ob ? 1 : 0, true) : [];
+    const same = (z, q) => z.kind === q.kind && z.dir === q.dir && z.bot <= q.top && z.top >= q.bot;
+    // зона збіглась зі старшою: лишаємо точнішу й позначаємо, що її підтверджує старший графік
+    for (const z of big.filter((q) => !own.some((z) => same(z, q))).concat(own)) {
       const ob = z.kind === 'OB', col = ob ? (z.dir > 0 ? C.obUp : C.obDown) : z.dir > 0 ? C.up : C.down;
       const x0 = Math.max(-10, v.X(z.t0) - (ob ? v.cw / 2 : 0)), y0 = v.Y(z.top), y1 = v.Y(z.bot);
       if (y1 < 0 || y0 > v.floor || x0 > v.R) continue;
@@ -1185,16 +1683,17 @@ const module = undefined;
       if (ob) g.strokeRect(x0, y0, w, h);
       else { g.beginPath(); g.moveTo(x0, y0); g.lineTo(x0 + w, y0); g.moveTo(x0, y1); g.lineTo(x0 + w, y1); g.stroke(); }
       g.setLineDash([]);
-      out.push({ z, col, x0, y0, y1: y0 + h });
+      out.push({ z, col, x0, y0, y1: y0 + h, name: big.includes(z) ? `${z.kind} ${v.f.old.name}` : big.some((q) => same(z, q)) ? `${z.kind} + ${v.f.old.name}` : z.kind });
     }
     return out;
   }
 
   function labelZones(v, zones, taken) {
-    for (const { z, col, y0, y1 } of zones) {
-      const a = Math.max(2, y0), b = Math.min(v.floor - 2, y1), R = v.R - 32;
+    for (const { z, col, y0, y1, name } of zones) {
+      g.font = FONT;
+      const a = Math.max(2, y0), b = Math.min(v.floor - 2, y1), R = v.R - Math.max(32, g.measureText(name).width + 12);
       const yy = b - a >= 10 ? (a + b) / 2 - 7.5 : Math.min(v.floor - 17, z.dir > 0 ? y1 + 1 : y0 - 16);
-      label(z.kind, col, [[R, yy], [R - 34, yy], [R, yy + 15], [R, yy - 15], [R - 68, yy]], taken, { bare: true });
+      label(name, col, [[R, yy], [R - 34, yy], [R, yy + 15], [R, yy - 15], [R - 68, yy]], taken, { bare: true });
     }
   }
 
@@ -1207,11 +1706,10 @@ const module = undefined;
       g.beginPath(); g.moveTo(x0, y); g.lineTo(x1, y); g.stroke(); g.setLineDash([]);
       if (x1 - x0 > 26) tiny(b.type, (x0 + x1) / 2, y + (b.dir > 0 ? -7 : 8), col, taken);
     }
-    for (const p of eng.pivots.slice(-5)) {
-      if (!p.tag) continue;
+    for (const p of eng.pivots.slice(-8)) {
       const x = v.X(p.t);
       if (x < 0 || x > v.R) continue;
-      tiny(p.tag, x, v.Y(p.p) + (p.k > 0 ? -9 : 10), p.tag[0] === 'H' ? C.up : C.down, taken);
+      tiny(p.k > 0 ? 'H' : 'L', x, v.Y(p.p) + (p.k > 0 ? -9 : 10), p.k > 0 ? C.up : C.down, taken);
     }
   }
 
@@ -1281,6 +1779,17 @@ const module = undefined;
   function placeEntry(v, taken, fresh) {
     const s = banner, y = v.Y(s.price), e = { s, y, x: v.X(s.t), R: v.R };
     if (!fresh) return e;
+    if (s.plan) {
+      const more = s.power - 1, set = readPanel().exp;
+      e.text = `${s.dir > 0 ? 'ВГОРУ ↑' : 'ВНИЗ ↓'} ${fmt(s.exp)}`;
+      e.sub = s.poor ? (isOtc() ? 'OTC: близько 50%, лише тест' : `Виплата ${readPanel().payout}%: замало, пропусти`) : set && set !== s.exp ? `Постав час угоди ${fmt(s.exp)}` : `${s.plan.name}${more > 0 ? ` і ще ${more}` : ''} · ${one(s.pct)}%`;
+      e.col = s.poor ? C.muted : null;
+      g.font = FONT; const w2 = g.measureText(e.sub).width;
+      g.font = FONT_B; const w = Math.max(w2, g.measureText(e.text).width) + 18, h = 40;
+      e.r = { x: Math.max(4, Math.min(v.nowX + 10, W - w - 4)), y: Math.max(4, Math.min(v.floor - h - 4, s.dir > 0 ? y + 10 : y - 10 - h)), w, h };
+      taken.push(e.r); g.font = FONT;
+      return e;
+    }
     const pay = readPanel().payout; // за низької виплати треба вгадувати значно частіше, тож про це варто знати до входу
     e.text = `${s.dir > 0 ? 'ВГОРУ ↑' : 'ВНИЗ ↓'} ${fmt(s.exp)}${pay && pay < 80 ? ` · виплата ${pay}%` : ''}`;
     g.font = FONT_B;
@@ -1291,15 +1800,16 @@ const module = undefined;
     return e;
   }
 
-  function drawEntry({ s, x, y, R, r, text }) {
-    const col = s.dir > 0 ? C.up : C.down;
+  function drawEntry({ s, x, y, R, r, text, sub, col }) {
+    col = col || (s.dir > 0 ? C.up : C.down);
     g.strokeStyle = col; g.lineWidth = 1.2; g.setLineDash([5, 3]);
     g.beginPath(); g.moveTo(x, y); g.lineTo(R, y); g.stroke(); g.setLineDash([]);
     g.fillStyle = col; g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fill();
     if (!text) return;
     g.fillStyle = C.bg; box(r.x, r.y, r.w, r.h, 7); g.fill();
     g.lineWidth = 1.5; g.stroke();
-    g.font = FONT_B; g.fillStyle = col; g.textAlign = 'left'; g.fillText(text, r.x + 8, r.y + r.h / 2 + 0.5);
+    g.font = FONT_B; g.fillStyle = col; g.textAlign = 'left'; g.fillText(text, r.x + 8, r.y + (sub ? 13 : r.h / 2) + 0.5);
+    if (sub) { g.font = FONT; g.fillStyle = '#dfe6f1'; g.fillText(sub, r.x + 8, r.y + 28); }
   }
 
   /* ---------- статус на графіку та меню ---------- */
@@ -1328,6 +1838,8 @@ const module = undefined;
     let text = '', col = C.muted, big = false;
     if (cfg.on && !f) text = note;
     else if (cfg.on && stale) { text = 'Немає нових цін'; col = C.down; }
+    else if (cfg.on && fresh && banner.plan) { text = banner.dir > 0 ? '↑' : '↓'; big = true; col = banner.poor ? C.muted : banner.dir > 0 ? C.up : C.down; }
+    else if (cfg.on && f.soon) { text = `Готуйся ${f.soon > 0 ? '↑' : '↓'}`; col = C.level; }
     else if (cfg.on && cfg.signals) {
       const nx = fresh ? null : eng.next(f.price), dir = fresh ? banner.dir : nx && nx.atr < 0.5 ? nx.zone.dir : 0;
       if (dir) { text = dir > 0 ? '↑' : '↓'; big = true; col = !fresh ? C.level : dir > 0 ? C.up : C.down; }
@@ -1349,21 +1861,71 @@ const module = undefined;
     renderSheet();
   }
 
+  const WHY = {
+    'вимкнено': 'Сигнали вимкнені.',
+    'лише на M1–M15': 'На цьому таймфреймі сигналів немає: перевагу підтверджено лише на M1–M15.',
+    'на OTC переваги немає': 'Це OTC-пара, сигнали мовчать. На OTC жодна стратегія не вгадує частіше за монету. Відкрий звичайну пару, наприклад EUR/USD без OTC (працюють у будні).',
+    'лише валютні пари': 'Сигнали перевірені лише на валютних парах. Для цього активу їх немає.',
+  };
+
+  let tab = 'draw';
   function renderSheet() {
     const root = sheet.shadowRoot || sheet.attachShadow({ mode: 'open' });
-    const win = journal.filter((x) => x.r > 0).length, all = win + journal.filter((x) => x.r < 0).length;
-    const pay = readPanel().payout, even = pay ? 10000 / (100 + pay) : null, one = (x) => x.toFixed(1).replace('.', ',');
-    const sw = (k, t) => `<label class="row"><b>${t}</b><input type="checkbox" data-k="${k}" ${cfg[k] ? 'checked' : ''}></label>`;
+    const pay = readPanel().payout, even = pay ? 10000 / (100 + pay) : null;
+    const sw = (k, t, sub) => `<label class="row"><span><b>${t}</b>${sub ? `<small>${sub}</small>` : ''}</span><input type="checkbox" data-k="${k}" ${cfg[k] ? 'checked' : ''}></label>`;
     const seg = (k, arr) => `<div class="seg">${arr.map(([v, t]) => `<button type="button" data-s="${k}" data-v="${v}" class="${String(cfg[k]) === String(v) ? 'on' : ''}">${t}</button>`).join('')}</div>`;
+    const P = feed && TIME[feed.P] ? feed.P : 300, M = `M${P / 60}`; // відсоток і час угоди — для відкритого таймфрейму
+    const plan = (q) => {
+      const e = q.pct ? [q.pct] : edge(q.id, P);
+      return `<label class="row${e ? '' : ' mute'}"><span><b>${q.name}</b><small>${e ? q.rule : `На ${M} переваги немає, тому мовчить`}</small></span><i>${e ? `${one(e[0])}%${e[1] ? `<small>${fmt(e[1] * P)}</small>` : ''}` : ''}</i><input type="checkbox" data-p="${q.id}" ${cfg.plans.includes(q.id) ? 'checked' : ''}></label>`;
+    };
+    const plans = (list) => list.slice().sort((a, b) => (edge(b.id, P) || [0])[0] - (edge(a.id, P) || [0])[0]).map(plan).join('');
+    const TABS = {
+      draw: () => `${sw('on', 'Розмітка')}
+        ${sw('trail', 'Динамічна підтримка', 'Йде по свічках, крапки — відбої')}
+        ${sw('senior', 'Старший таймфрейм', 'Рівні, ордер-блоки й FVG зі старшого графіка')}
+        ${sw('levels', 'Підтримка й опір')}
+        ${sw('fvg', 'FVG')}
+        ${sw('ob', 'Ордер-блоки')}
+        ${sw('pools', 'Ліквідність: BSL, SSL')}
+        ${sw('structure', 'Структура: H, L, BOS, CHoCH')}
+        ${sw('channel', 'Трендовий канал')}
+        ${sw('shapes', 'Фігури')}
+        <h3>Динамічна лінія</h3>${seg('edge', [['lo', 'По мінімумах'], ['both', 'Мін і макс'], ['turn', 'За трендом']])}
+        <h3>Рівні, FVG та ордер-блоки</h3>${seg('strong', [['true', 'Тільки міцні'], ['false', 'Усі']])}
+        <h3>Свічкові патерни</h3>${seg('patterns', [['top', 'Топ-15'], ['all', 'Усі'], ['zone', 'Біля зон і рівнів'], ['off', 'Вимкнено']])}
+        ${sw('preview', 'Прогноз до закриття свічки')}`,
+      signal: () => {
+        const why = WHY[allowed()], h = desk ? desk.score(cfg.from) : { win: 0, all: 0 };
+        const win = journal.filter((x) => x.r > 0).length, all = win + journal.filter((x) => x.r < 0).length;
+        return `${why ? `<div class="stat note">${why}</div>` : ''}
+        ${sw('desk', 'Сигнали', 'Стратегії та сетапи. Після закриття свічки: напрямок і час угоди')}
+        ${sw('marks', 'Результати на історії', 'Стрілка входу з ✓ або ✗')}
+        ${sw('sound', 'Звук сигналу')}
+        ${sw('otc', 'Сигнали на OTC', 'Для тесту: там близько 50%, як монета')}
+        <h3>Які сигнали показувати</h3>${seg('from', [[0, 'Усі'], [53, 'Від 53%'], [54, 'Від 54%']])}
+        <div class="stat"><b>${h.all && !why ? `На цьому графіку: ${h.win} з ${h.all} (${Math.round((h.win / h.all) * 100)}%)${h.all < 100 ? ', замало для висновку' : ''}` : 'На цьому графіку сигналів не було'}</b>
+        ${all ? `Твої живі сигнали: ${win} з ${all} (${Math.round((win / all) * 100)}%). ` : ''}${even ? `При виплаті ${pay}% у нуль виходиш від ${one(even)}%. ` : ''}Відсоток правила виміряно на реальному форексі 2020–2026. Це перевага на сотнях угод, а не гарантія для однієї.${all ? '<button type="button" class="reset">Очистити статистику</button>' : ''}</div>
+        <h3>Інше</h3>
+        ${sw('signals', 'Сигнал при дотику до зони', 'Стара функція: близько 50%')}
+        ${cfg.signals ? `<h3>Час угоди для дотику</h3>${seg('exp', [['auto', 'Як в Auto-close'], [0, '1 свічка'], [60, '1 хв'], [180, '3 хв'], [300, '5 хв'], [600, '10 хв'], [900, '15 хв']])}
+        <h3>Сила зони</h3>${seg('minPower', [[1, 'Усі'], [2, 'Сильні'], [3, 'Найсильніші']])}` : ''}`;
+      },
+      plans: () => `<div class="stat">Для ${M}: частка вгаданих угод на реальному форексі 2020–2026 і час угоди, який дав найкращий результат. При виплаті 92% у нуль виходиш від 52,1%.</div>
+        <h3>Сетапи: ціна стрімко дійшла до опори</h3>${plans(SETUPS)}
+        <h3>Стратегії: повернення після різкого руху</h3>${plans(GOOD)}
+        <h3>Популярні, але без переваги</h3>${EXTRA.map(plan).join('')}`,
+    };
     root.innerHTML = `<style>
       *{box-sizing:border-box;margin:0}
       .bg{position:absolute;inset:0;background:rgba(4,7,14,.55)}
-      .card{position:absolute;left:0;right:0;bottom:0;max-width:520px;margin:auto;max-height:82%;overflow:auto;-webkit-overflow-scrolling:touch;background:#141926;color:#e9eef7;border-radius:18px 18px 0 0;padding:14px 16px calc(18px + env(safe-area-inset-bottom));font:400 15px/1.35 -apple-system,"SF Pro Text","Noto Sans",sans-serif}
-      .head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+      .card{position:absolute;left:0;right:0;bottom:0;max-width:520px;margin:auto;max-height:82%;overflow:auto;-webkit-overflow-scrolling:touch;background:#141926;color:#e9eef7;border-radius:18px 18px 0 0;padding:0 16px calc(18px + env(safe-area-inset-bottom));font:400 15px/1.35 -apple-system,"SF Pro Text","Noto Sans",sans-serif}
+      .top{position:sticky;top:0;z-index:1;background:#141926;padding:14px 0 10px}
+      .head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
       h2{font-size:18px;font-weight:700}
       button{font:inherit;color:inherit;border:0;background:#232b3d;border-radius:10px;min-height:44px;padding:0 14px;cursor:pointer;touch-action:manipulation}
-      .row{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:50px;border-bottom:1px solid #222a3b;cursor:pointer}
-      .row b{font-weight:600}
+      .row{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:50px;padding:7px 0;border-bottom:1px solid #222a3b;cursor:pointer}
+      .row span{flex:1}.row b{font-weight:600}.row small{display:block;font-size:12.5px;color:#94a3ba}.row.mute{opacity:.5}.row i{text-align:right;font-style:normal;font-variant-numeric:tabular-nums;color:#b8c4d6}
       input{appearance:none;-webkit-appearance:none;flex:none;width:48px;height:28px;border-radius:14px;background:#39435a;position:relative;transition:background .15s}
       input:before{content:"";position:absolute;left:3px;top:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:transform .15s}
       input:checked{background:${C.up}}input:checked:before{transform:translateX(20px)}
@@ -1371,36 +1933,33 @@ const module = undefined;
       .seg{display:flex;flex-wrap:wrap;gap:6px}.seg button{flex:1 0 auto;font-size:14px;padding:0 11px}
       .seg .on{background:#e9eef7;color:#141926;font-weight:700}
       .stat b{display:block;color:#e9eef7;font-size:15px;margin-bottom:4px}.reset{display:block;margin-top:10px;font-size:14px}.stat{background:#1b2232;border-radius:12px;padding:12px;margin-top:16px;font-size:13.5px;color:#b8c4d6}
+      .note{margin:0 0 6px;color:#e9eef7;border:1px solid ${C.level}}
       :focus-visible{outline:2px solid #7cb7ff;outline-offset:2px}
       @media (prefers-reduced-motion:reduce){*{transition:none!important}}
     </style>
     <div class="bg"></div>
     <div class="card" role="dialog" aria-modal="true" aria-label="Налаштування авторозмітки">
-      <div class="head"><h2>Авторозмітка</h2><button type="button" class="x">Закрити</button></div>
-      ${sw('on', 'Розмітка')}
-      ${sw('fvg', 'FVG')}
-      ${sw('ob', 'Ордер-блоки')}
-      ${sw('levels', 'Підтримка й опір')}
-      ${sw('channel', 'Трендовий канал')}
-      ${sw('signals', 'Сигнал при дотику до зони')}
-      ${sw('sound', 'Звук сигналу')}
-      ${sw('shapes', 'Фігури')}
-      ${sw('structure', 'Структура: HH, HL, BOS')}
-      <h3>Свічкові патерни</h3>${seg('patterns', [['all', 'Усі'], ['zone', 'Біля зон і рівнів'], ['off', 'Вимкнено']])}
-      ${sw('preview', 'Прогноз до закриття свічки')}
-      <h3>Час угоди</h3>${seg('exp', [['auto', 'Як в Auto-close'], [0, '1 свічка'], [60, '1 хв'], [180, '3 хв'], [300, '5 хв'], [600, '10 хв'], [900, '15 хв']])}
-      <h3>Сигнали</h3>${seg('minPower', [[1, 'Усі'], [2, 'Сильні'], [3, 'Найсильніші']])}
-      <div class="stat"><b>${all ? `Твої живі сигнали: ${win} з ${all} (${Math.round((win / all) * 100)}%)` : 'Живих сигналів поки немає'}</b>${even ? `При виплаті ${pay}% у нуль виходиш від ${one(even)}%. ` : ''}${all && all < 100 ? 'До 100 сигналів відсоток випадковий. ' : ''}На історії сигнали й патерни вгадують близько 50%, як монета. Це розмітка, а не гарантія.${all ? '<button type="button" class="reset">Очистити статистику</button>' : ''}</div>
+      <div class="top"><div class="head"><h2>Авторозмітка</h2><button type="button" class="x">Закрити</button></div>
+      <div class="seg">${[['draw', 'Розмітка'], ['signal', 'Сигнали'], ['plans', 'Стратегії']].map(([k, t]) => `<button type="button" data-t="${k}" class="${tab === k ? 'on' : ''}">${t}</button>`).join('')}</div></div>
+      ${TABS[tab]()}
     </div>`;
+    const again = (top) => { const y = root.querySelector('.card').scrollTop; renderSheet(); root.querySelector('.card').scrollTop = top ? 0 : y; };
     const redo = () => { save(); dirty = true; };
     root.querySelector('.bg').onclick = root.querySelector('.x').onclick = toggleSheet;
-    root.querySelectorAll('input').forEach((i) => { i.onchange = () => { cfg[i.dataset.k] = i.checked; redo(); }; });
+    root.querySelectorAll('[data-t]').forEach((b) => { b.onclick = () => { tab = b.dataset.t; again(true); }; });
+    root.querySelectorAll('[data-k]').forEach((i) => { i.onchange = () => { cfg[i.dataset.k] = i.checked; redo(); if (tab === 'signal') again(); }; });
+    root.querySelectorAll('[data-p]').forEach((i) => {
+      i.onchange = () => { cfg.plans = cfg.plans.filter((x) => x !== i.dataset.p).concat(i.checked ? i.dataset.p : []); feed = null; redo(); };
+    });
     const rs = root.querySelector('.reset');
-    if (rs) rs.onclick = () => { journal = []; saveLog(); renderSheet(); };
+    if (rs) rs.onclick = () => { journal = []; saveLog(); again(); };
     root.querySelectorAll('[data-s]').forEach((b) => {
       b.onclick = () => {
-        const v = b.dataset.v; cfg[b.dataset.s] = isNaN(v) ? v : +v; if (b.dataset.s === 'exp') cfg.expSet = true; redo();
-        const y = root.querySelector('.card').scrollTop; renderSheet(); root.querySelector('.card').scrollTop = y;
+        const v = b.dataset.v, k = b.dataset.s;
+        cfg[k] = v === 'true' ? true : v === 'false' ? false : isNaN(v) ? v : +v;
+        if (k === 'exp') cfg.expSet = true;
+        if (k === 'patterns') feed = null; // інший набір патернів: рахуємо заново
+        redo(); again();
       };
     });
   }
@@ -1409,11 +1968,12 @@ const module = undefined;
 
   window.__pocketMarkup = {
     version: VERSION,
-    get state() { return { chart, eng, feed, cfg, perf, banner, journal, panel: readPanel(), audio: audio && audio.state, err: frame.err }; },
+    get state() { return { chart, eng, desk, feed, deep, why: allowed(), cfg, perf, banner, journal, panel: readPanel(), audio: audio && audio.state, err: frame.err }; },
     redraw() { dirty = true; },
   };
   attach();
   setInterval(attach, 400);
+  setInterval(deepen, 150);
 })();
 
 })();
