@@ -17,7 +17,7 @@ const SHORTLIST = 6; // technical candidates that Gemini chooses from
 const SILENT_AFTER = 15 * MINUTE; // quotes may be missing that long before the owner is told
 const AT_ONCE = 5; // automatic signals in one minute
 
-const DEFAULTS = { zone: 'Europe/Kyiv', auto: true, minChance: 0.6, minPayout: 70, quiet: null, morning: true, ai: true };
+const DEFAULTS = { zone: 'Europe/Kyiv', auto: true, minChance: 0.6, minPayout: 70, quiet: [23, 7], morning: true, ai: true };
 const CHOICES = { minChance: [0.55, 0.58, 0.6, 0.65, 0.7, 0.75], minPayout: [50, 60, 70, 80, 85, 90], quiet: [null, [23, 7], [22, 8], [0, 9]] };
 
 const MENU = [['📈 Сигнал', '📅 Розклад'], ['📊 Статистика', '💱 Пари'], ['📚 Правила', '⚙️ Налаштування']];
@@ -357,7 +357,10 @@ export class SignalBot {
     return say.ruleText(id, FRAMES.map(({ name, periodS }) => ({ name, otc: this.#memory.total(id, 'otc', periodS), real: this.#memory.total(id, 'real', periodS) })));
   }
 
-  #settingsMenu() { return say.settingsMenu(this.#settings, { now: this.#now(), ai: this.#gemini }); }
+  #settingsMenu() {
+    const now = this.#now(), events = this.#analyst.events(now, now + 7 * DAY, { soon: false }).filter(({ chance }) => chance >= this.#settings.minChance);
+    return say.settingsMenu(this.#settings, { now, ai: this.#gemini, events: events.length });
+  }
 
   #change(changes) {
     this.#settings = { ...this.#settings, ...changes };

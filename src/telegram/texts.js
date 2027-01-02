@@ -167,13 +167,14 @@ export function pairsText(assets, now, zone) {
   ].join('\n');
 }
 
-export function pairText({ asset, back, technical, trends }, last, { zone, opinion = null }) {
+export function pairText({ asset, back, events, technical, trends }, last, { zone, opinion = null }) {
   const lines = [
     `💱 <b>${title(asset)}</b>`,
     `Ціна ${last ? `${price(asset, last[1])} (${clock(last[0], zone)})` : 'невідома'}, виплата ${asset.payout}%${asset.active ? '' : ' – зараз закрита'}`,
     `Тренд: ${trendLine(trends)}`, '',
   ];
   if (back) lines.push(`🧲 Повернення до ринку: ${back.view.direction > 0 ? 'вгору' : 'вниз'} до ${price(asset, back.view.target)}. ${returnReason(back.view, asset).at(0)} Ймовірність угоди на ${duration(back.expiry)} – ${percent(back.chance)}.`, '');
+  for (const { at, side, expiry, chance } of events) lines.push(`🕑 Щодня в будні о ${clock(at, zone)} ${arrow(side)} на ${duration(expiry)} – ${percent(chance)}`, '');
   if (technical) lines.push(`⚪️ Сетапи зараз ${arrow(technical.side)}, на ${duration(technical.expiry)}, ≈${percent(technical.chance)}:`, ...technical.view.agree.slice(0, 6).map(setupLine), ...technical.view.against.slice(0, 4).map(setupLine));
   else lines.push('Свіжих сетапів на графіку немає.');
   if (opinion) lines.push('', opinionText(opinion));
@@ -211,16 +212,17 @@ export function ruleText(id, results) {
 
 const sourceLine = sources => `Джерело: ${sources.map(([name, url]) => (url ? `<a href="${url}">${escape(name)}</a>` : escape(name))).join(', ')}`;
 
-/** How many strong signals a week every threshold brings, measured on three months of all pairs. */
-const PER_WEEK = { 0.55: 40, 0.58: 26, 0.6: 16, 0.65: 6, 0.7: 3, 0.75: 2 };
+/** How many returns a week every threshold brings, measured on three months of all pairs. */
+const RETURNS_A_WEEK = { 0.55: 40, 0.58: 26, 0.6: 16, 0.65: 6, 0.7: 3, 0.75: 2 };
 
-export function settingsMenu(settings, { now, ai }) {
+/** `events`: how many events of the clock a week are above the threshold. */
+export function settingsMenu(settings, { now, ai, events }) {
   const { zone, auto, minChance, minPayout, quiet, morning } = settings;
   return {
     text: '⚙️ <b>Налаштування</b>\n\nНатисни на рядок, щоб змінити.',
     buttons: [
       [[`🔔 Автосигнали: ${auto ? 'увімкнено' : 'вимкнено'}`, 'set:auto']],
-      [[`🎯 Сильні – від ${percent(minChance)}, ≈${PER_WEEK[minChance]} на тиждень`, 'set:minChance']],
+      [[`🎯 Сильні – від ${percent(minChance)}, ≈${RETURNS_A_WEEK[minChance] + events} на тиждень`, 'set:minChance']],
       [[`💰 Виплата для технічних – від ${minPayout}%`, 'set:minPayout']],
       [[`🌙 Тиша: ${quiet ? `${quiet[0]}:00–${quiet[1]}:00` : 'вимкнено'}`, 'set:quiet']],
       [[`☀️ Ранковий план о 8:00: ${morning ? 'увімкнено' : 'вимкнено'}`, 'set:morning']],

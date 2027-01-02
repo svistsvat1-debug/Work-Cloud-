@@ -143,7 +143,17 @@ export class Analyst {
   async pair(asset) {
     await this.#returns.refresh(asset.symbol);
     const view = await this.#examine(asset);
-    return { asset, back: asset.otc ? this.#bestReturn(asset, this.#now()) : null, technical: view?.main ? this.#technical(asset, view) : null, trends: view?.trends ?? [] };
+    return { asset, back: asset.otc ? this.#bestReturn(asset, this.#now()) : null, events: this.#eventsOf(asset.symbol), technical: view?.main ? this.#technical(asset, view) : null, trends: view?.trends ?? [] };
+  }
+
+  /** The events of the clock in which a pair takes part, each once, the nearest first. */
+  #eventsOf(symbol) {
+    const now = this.#now(), found = new Map();
+    for (const { at, minutes, pairs } of this.#clock.moments(now, now + 96 * HOUR)) {
+      const pair = pairs.find(one => one.symbol === symbol), time = at % (24 * HOUR);
+      if (pair && !found.has(time)) found.set(time, { ...pair, at, expiry: minutes * 60 });
+    }
+    return [...found.values()];
   }
 
   #examine(asset) {

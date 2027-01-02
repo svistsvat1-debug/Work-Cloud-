@@ -73,6 +73,9 @@ test('кнопка «Сигнал» перед самою подією ради�
   telegram.write('📈 Сигнал');
   await pass(3000);
   assert.match(telegram.last.text, /🟢 <b>USDCHF ⬆️ ВГОРУ<\/b>\n⏰ Відкрий рівно о <b>14:10<\/b>/);
+  telegram.write('usd/chf');
+  await pass(3000);
+  assert.match(telegram.last.text, /Щодня в будні о 14:10 ⬆️ на 2 хвилини – 7\d%/);
 });
 
 test('бот сам дізнається, чим закінчилися події, і це змінює шанс', async () => {

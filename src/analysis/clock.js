@@ -14,8 +14,8 @@ const PAGE = 150 * MINUTE; // one answer of the broker
 const SETTLED = 10 * MINUTE; // after this time the broker has all candles of an event
 const REMEMBERED = 90 * DAY; // how far back a bot that was switched off looks for the events it has missed
 const FRESH = 60; // trading days; the older ones only prove that the event is no accident
-const TRUST = 100; // as many fresh days would weigh as much as the whole past
-const DISCOUNT = 0.8; // the best of many minutes always looked better in the past than it turns out to be
+const TRUST = 200; // as many fresh days would weigh as much as the whole past
+const DISCOUNT = 0.65; // the best of many minutes always looked better in the past than it turns out to be. Both fit the blind test
 
 const formats = new Map();
 /** How far the clock of a zone is from UTC at a moment. */
