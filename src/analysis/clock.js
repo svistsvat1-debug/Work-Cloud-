@@ -10,7 +10,7 @@ import { PERIODS, downloadCandles } from '../quotes/history.js';
 
 const MINUTE = 60_000;
 const DAY = 86_400_000;
-const PAGE = 150 * MINUTE; // one answer of the broker
+const LATE = PERIODS.s5 * 1000; // nobody presses the button at the very moment
 const SETTLED = 10 * MINUTE; // after this time the broker has all candles of an event
 const REMEMBERED = 90 * DAY; // how far back a bot that was switched off looks for the events it has missed
 const FRESH = 60; // trading days; the older ones only prove that the event is no accident
@@ -36,6 +36,14 @@ export function timesOf({ zone, at }, from, to) {
     if (t >= from && t < to && weekday > 0 && weekday < 6) times.push(t);
   }
   return times;
+}
+
+/** Where the price went during an option opened at t, a little late as by hand: 1 up, -1 down, 0 nowhere or no trading. */
+export async function moveAt(client, symbol, t, minutes) {
+  const open = t + LATE, close = open + minutes * MINUTE;
+  const candles = await downloadCandles(client, symbol, PERIODS.s5, t - MINUTE, close);
+  const priceAt = moment => candles.findLast(candle => candle.t < moment)?.c;
+  return Math.sign(priceAt(close) - priceAt(open)) || 0;
 }
 
 /** Chance of an event to work once more: the past with a discount, corrected by the fresh days. */
@@ -74,34 +82,22 @@ export class ClockWatch {
   }
 
   /**
-   * Finds out how the events that have passed since the study ended, from the broker's candles.
+   * Finds out how the events that have passed since the study ended.
    * Returns how many requests it took, at most `maxRequests`; the rest waits for the next call.
    */
   async catchUp(maxRequests) {
     const now = this.#now(), since = Math.max(this.#until, now - REMEMBERED);
-    let requests = 0;
-    for (const symbol of new Set(this.#events.flatMap(({ pairs }) => Object.keys(pairs)))) {
-      const missing = this.#events.filter(({ pairs }) => pairs[symbol]).flatMap(event => timesOf(event, since, now - SETTLED)
-        .filter(t => !this.#own.get(event.ids[symbol]).has(t)).map(t => ({ event, t }))).sort((a, b) => a.t - b.t);
-      while (missing.length) {
-        if (requests === maxRequests) return requests;
-        requests++;
-        const from = missing[0].t;
-        const candles = new Map((await downloadCandles(await this.#feed.client({ bulk: true }), symbol, PERIODS.m1, from, from + PAGE)).map(candle => [candle.t, candle]));
-        while (missing.length && missing[0].t + missing[0].event.minutes * MINUTE <= from + PAGE) {
-          const { event, t } = missing.shift();
-          this.#write(event, symbol, t, candles.get(t), candles.get(t + (event.minutes - 1) * MINUTE));
-        }
-      }
-    }
-    return requests;
-  }
-
-  #write(event, symbol, t, first, last) {
-    const trading = first && last && first.h > first.l; // the broker fills the hours of a closed market with flat candles
-    const result = trading ? Math.sign(last.c - first.o) * event.pairs[symbol][0] : 0, id = event.ids[symbol];
-    this.#sql.exec('INSERT OR REPLACE INTO clock_days VALUES (?, ?, ?)', id, t, result);
-    this.#own.get(id).set(t, result);
+    const missing = this.#events.flatMap(event => timesOf(event, since, now - SETTLED).flatMap(t => Object.keys(event.pairs)
+      .filter(symbol => !this.#own.get(event.ids[symbol]).has(t)).map(symbol => ({ event, symbol, t })))).slice(0, maxRequests);
+    if (!missing.length) return 0;
+    const client = await this.#feed.client({ bulk: true });
+    const error = (await Promise.allSettled(missing.map(async ({ event, symbol, t }) => {
+      const id = event.ids[symbol], result = await moveAt(client, symbol, t, event.minutes) * event.pairs[symbol][0];
+      this.#sql.exec('INSERT OR REPLACE INTO clock_days VALUES (?, ?, ?)', id, t, result);
+      this.#own.get(id).set(t, result);
+    }))).find(({ status }) => status === 'rejected')?.reason;
+    if (error) throw error;
+    return missing.length;
   }
 
   /** Everything known about one pair at one event: the study and what the bot has added to it. */

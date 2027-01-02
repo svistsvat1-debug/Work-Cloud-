@@ -62,7 +62,7 @@ test('про подію бот попереджає за п’ять хвили�
   assert.equal(bot.journal.stats('clock').wins, 1);
   telegram.write('📅 Розклад');
   await pass(500);
-  assert.match(telegram.last.text, /Щодня в будні<\/b>\n14:10 ⬆️ USDCHF, 2 хвилини – 7\d%/);
+  assert.match(telegram.last.text, /Щодня в будні<\/b>\n14:10 ⬆️ USDCHF, 2 хвилини – 68%/);
 });
 
 test('кнопка «Сигнал» перед самою подією радить саме її', async () => {
@@ -75,7 +75,7 @@ test('кнопка «Сигнал» перед самою подією ради�
   assert.match(telegram.last.text, /🟢 <b>USDCHF ⬆️ ВГОРУ<\/b>\n⏰ Відкрий рівно о <b>14:10<\/b>/);
   telegram.write('usd/chf');
   await pass(3000);
-  assert.match(telegram.last.text, /Щодня в будні о 14:10 ⬆️ на 2 хвилини – 7\d%/);
+  assert.match(telegram.last.text, /Щодня в будні о 14:10 ⬆️ на 2 хвилини – 68%/);
 });
 
 test('бот сам дізнається, чим закінчилися події, і це змінює шанс', async () => {

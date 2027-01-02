@@ -3,7 +3,7 @@
 
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
-import { chanceOf, timesOf } from '../src/analysis/clock.js';
+import { chanceOf, moveAt, timesOf } from '../src/analysis/clock.js';
 import { WALKS } from '../src/analysis/seed.js';
 import { ReturnWatch } from '../src/analysis/returns.js';
 import { toSeries } from '../src/analysis/series.js';
@@ -39,7 +39,6 @@ const CONNECTIONS = 8;
 const CLOCK_BLOCKS = 22; // months of minutes behind the clock
 const CLOCK_TEST = 6; // the first months, which the blind test only learns from
 const S5_BEGIN = Date.UTC(2025, 4, 15); // the broker has no candles of five seconds before
-const LATE = 1; // candles of five seconds: how late a person presses the button
 /** Row of a file: 5 x Int32 = [minute since the epoch, o, h, l, c], the prices multiplied by 10^digits. */
 const fileOf = (source, symbol, block) => `${FOLDER}/${source}/${encodeURIComponent(symbol)}.${block}.bin`;
 
@@ -158,15 +157,14 @@ async function studyClock() {
     const days = timesOf(event, Math.max(from, S5_BEGIN), until);
     const results = new Map(taking.map(({ symbol }) => [symbol, []]));
     await inParallel(taking.flatMap(({ symbol, side }) => days.map(t => ({ symbol, side, t }))), async ({ symbol, side, t }, client) => {
-      const candles = new Map((await downloadCandles(client, symbol, PERIODS.s5, t, t + (length * 60 + 30) * 1000)).map(candle => [candle.t, candle]));
-      const first = candles.get(t + LATE * 5000), last = candles.get(t + (length * 60 + LATE * 5 - 5) * 1000);
-      if (first && last && last.c !== first.o) results.get(symbol).push([t, Math.sign(last.c - first.o) * side]);
+      const result = await moveAt(client, symbol, t, length) * side;
+      if (result) results.get(symbol).push([t, result]);
     });
     const share = list => [list.filter(([, result]) => result > 0).length, list.filter(([, result]) => result < 0).length];
     const rows = taking.map(({ symbol, side }) => {
       const all = results.get(symbol).sort(([a], [b]) => a - b), [wins, losses] = share(all), [freshWins, freshLosses] = share(all.slice(-60));
       return { symbol, row: [side, wins, losses, freshWins, freshLosses], chance: chanceOf({ wins, losses, freshWins, freshLosses }) };
-    }).filter(({ row: [, wins, losses] }) => wins > losses).sort((a, b) => b.chance - a.chance);
+    }).filter(({ chance }) => chance > 0.52).sort((a, b) => b.chance - a.chance); // less does not pay at any payout
     console.log(`${event.zone} ${event.at}, ${length} хв: ${rows.map(({ symbol, row, chance: c }) => `${symbol} ${row[0] > 0 ? 'вгору' : 'вниз'} ${row[1]}:${row[2]} (${(100 * c).toFixed(0)}%)`).join(', ')}`);
     const note = CLOCK.events.find(old => old.zone === event.zone && old.at === event.at)?.note; // written by hand
     events.push({ ...event, ...(note && { note }), pairs: Object.fromEntries(rows.map(({ symbol, row }) => [symbol, row])) });
