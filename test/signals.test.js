@@ -25,7 +25,7 @@ function lateWalk(returnsAt) {
 
 function start({ broker, walks = {}, sql = openStorage(), secrets = {}, telegram = new FakeTelegram() }) {
   const problems = [];
-  const bot = new Bot({ sql, walks, timetable: { clock: { until: 0, events: [] }, news: { until: 0, groups: {} } }, openSocket: broker.openSocket, fetch: telegram.fetch, secrets: { TELEGRAM_BOT_TOKEN: 'token', ...secrets }, log: text => problems.push(text) });
+  const bot = new Bot({ sql, walks, timetable: { habits: { trees: [], pairs: {} }, clock: { until: 0, events: [] }, news: { until: 0, groups: {} } }, openSocket: broker.openSocket, fetch: telegram.fetch, secrets: { TELEGRAM_BOT_TOKEN: 'token', ...secrets }, log: text => problems.push(text) });
   const cycle = () => during(bot.update().then(() => bot.work()).catch(error => problems.push(error.message)));
   const run = async until => {
     while (nextCycle(Date.now()) < until) {

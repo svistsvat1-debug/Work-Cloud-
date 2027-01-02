@@ -50,7 +50,7 @@ const DESCRIPTIONS = [
   ['signal', 'Найкращий сигнал зараз'], ['turbo', 'Угода на 15–30 секунд'], ['scalp', 'Угода на 1–5 хвилин'], ['short', 'Угода на 5–30 хвилин'], ['long', 'Угода від 45 хвилин до 4 годин'],
   ['plan', 'Найближчі сильні моменти'], ['stats', 'Чесна статистика сигналів'], ['pairs', 'Пари й виплати'], ['rules', 'База знань'], ['settings', 'Налаштування'],
 ];
-const VERSION = 5; // of the keyboard, the commands and say.UPDATE: when it grows, the owner gets the new ones
+const VERSION = 6; // of the keyboard, the commands and say.UPDATE: when it grows, the owner gets the new ones
 const CHARTS = { return: PERIODS.h1, boomerang: PERIODS.m3, recoil: PERIODS.m1, clock: PERIODS.m1, news: PERIODS.m1 }; // the other signals are shown on the chart where they were found
 const ABOVE = { [PERIODS.m1]: PERIODS.m5, [PERIODS.m5]: PERIODS.m15, [PERIODS.m15]: PERIODS.h1 }; // a technical one on the chart above the one its time is counted by: there the structure is seen
 const AFTERWARDS = 15; // candles after the end of an option on its picture

@@ -2,13 +2,14 @@
 //
 // Every minute the bot looks at the last moves of the real currency pairs. When one of them is far too big for the last
 // two hours, a model says how likely the price is to be on the other side of the entry five minutes later. The model is
-// two hundred small decision trees over the numbers below; they have learnt from every such move since 2021. It knows
+// six hundred small decision trees over the numbers below; they have learnt from every such move since 2021. It knows
 // the same things as the boomerang, at any minute and finer: what matters most is the clock (the jumps around a full
 // hour and around the London fixing come back, those of a trending afternoon do not), then the pair and how stretched
-// it is. Measured and trained by `npm run study -- recoil` and cli/recoil.py, see docs/SIGNALS.md.
+// it is. What the pair did at this very minute of earlier days, see habits.js, tells it still more.
+// Measured and trained by `npm run study -- recoil` and cli/recoil.py, see docs/SIGNALS.md.
 
-import { shiftOf } from './clock.js';
 import { extreme } from './series.js';
+import { shiftOf } from './zones.js';
 
 export const DAY = 1440; // minutes
 export const EXPIRY = 300; // seconds
@@ -62,16 +63,17 @@ function movesOf({ n, c }, usual, minutes) {
 export function crowdOf(bars) { return movesOf(bars, stepsOf(bars).usual, 3).map(x => (Math.abs(x) > CROWD ? 1 : 0)); }
 
 /** What the model is told, in this order. `pair` is a number of the list in src/knowledge/recoil.js. */
-export const FEATURES = ['pair', 'ny', 'mh', 'ldn', 'rsi14', 'rsi7', 'cost', 'from_high', 'vol30', 'from_low', 'dayopen', 'round', 'z10', 'z5', 'z3', 'z30', 'z120', 'ema10', 'eff10', 'pos15', 'pos60', 'run', 'vol5', 'crowd', 'wd', 'm15'];
+export const FEATURES = ['pair', 'ny', 'mh', 'ldn', 'rsi14', 'rsi7', 'cost', 'from_high', 'vol30', 'from_low', 'dayopen', 'round', 'z10', 'z5', 'z3', 'z30', 'z120', 'ema10', 'eff10', 'pos15', 'pos60', 'run', 'vol5', 'crowd', 'wd', 'm15', 'next15', 'back15', 'next60', 'back60', 'next250', 'back250'];
 
 /**
  * All numbers of a pair at every minute, each seen from the side of the last move: a jump up and the same jump down look alike.
  * @param {ReturnType<typeof emptyBars>} bars
  * @param {number} pair
  * @param {ArrayLike<number>} crowd how many of the measured pairs jump at every minute, this one included
+ * @param {(t: number, side: number) => number[]} past what the pair did at the same minute of earlier days, see pastOf() in habits.js
  * @returns {{ side: Float64Array, jump: Uint8Array, row: (i: number) => number[] }} side: of the last move; jump: whether it is worth asking
  */
-export function readBars(bars, pair, crowd) {
+export function readBars(bars, pair, crowd, past) {
   const { n, start, o, h, l, c, real } = bars, { step, size, usual } = stepsOf(bars), z = Object.fromEntries([1, 3, 5, 10, 30, 120].map(minutes => [minutes, movesOf(bars, usual, minutes)]));
   const side = z[3].map((x, i) => Math.sign(x) || Math.sign(z[5][i]) || 0), jump = new Uint8Array(n);
   for (let i = 0; i < n; i++) jump[i] = real[i] && side[i] && Math.max(Math.abs(z[1][i]), Math.abs(z[3][i]), Math.abs(z[5][i]), Math.abs(z[10][i])) >= JUMP ? 1 : 0;
@@ -83,7 +85,7 @@ export function readBars(bars, pair, crowd) {
     return [
       pair, hourIn('America/New_York', t), t % 60, hourIn('Europe/London', t), strength[14][i] * s, strength[7][i] * s, v / c[i] * 1e4, (s > 0 ? high - c[i] : c[i] - low) / (v * 8), volume[30][i] / v,
       (s > 0 ? c[i] - low : high - c[i]) / (v * 8), (c[i] - o[Math.max(0, day)]) / (v * Math.sqrt(300)) * s, (over > 0.5 ? over - 1 : over) * 1000 / (v * 4) * s, z[10][i] * s, z[5][i] * s, z[3][i] * s, z[30][i] * s, z[120][i] * s,
-      (c[i] - line[i]) / (v * Math.sqrt(10)) * s, i < 10 ? 0 : Math.abs(c[i] - c[i - 10]) / Math.max(ten[i] * 10, 1e-9), place(15, i) * s, place(60, i) * s, run[i] * s, volume[5][i] / v, crowd[i], (Math.floor(t / DAY) + 4) % 7, (t + 1) % 15,
+      (c[i] - line[i]) / (v * Math.sqrt(10)) * s, i < 10 ? 0 : Math.abs(c[i] - c[i - 10]) / Math.max(ten[i] * 10, 1e-9), place(15, i) * s, place(60, i) * s, run[i] * s, volume[5][i] / v, crowd[i], (Math.floor(t / DAY) + 4) % 7, (t + 1) % 15, ...past(t, s),
     ];
   };
   return { side, jump, row };

@@ -10,7 +10,7 @@ import { FakeTelegram, OWNER } from './fake-telegram.js';
 
 const MINUTE = 60_000, DAY = 24 * 60 * MINUTE;
 const WEDNESDAY = Date.UTC(2027, 0, 6, 12, 0, 20);
-const QUIET = { clock: { until: 0, events: [] }, news: { until: 0, groups: {} } };
+const QUIET = { habits: { trees: [], pairs: {} }, clock: { until: 0, events: [] }, news: { until: 0, groups: {} } };
 
 beforeEach(() => startClock(WEDNESDAY));
 afterEach(() => mock.timers.reset());

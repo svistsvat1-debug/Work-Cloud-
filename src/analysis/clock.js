@@ -6,6 +6,7 @@
 //  - `news`: right before scheduled news (src/knowledge/calendar.js) those who quote currencies step aside, the gap
 //    between buying and selling widens, and the price on the chart sinks. When the news is out they come back, and so
 //    does the price. That makes two events: `before`, an option down for the last minute, and `after`, one up for the first.
+// The events of the clock written down here were proven one by one; HabitWatch adds the minutes that the bot finds itself.
 // They follow the clock of Frankfurt, New York or Tokyo, summer time included, so every event keeps its own zone. Only the
 // real pairs have them: an OTC price knows nothing of the market. Measured by `npm run study -- clock` and `-- news`.
 
@@ -13,6 +14,8 @@ import { PAYDAYS, RELEASES } from '../knowledge/calendar.js';
 import { CLOCK } from '../knowledge/clock.js';
 import { NEWS } from '../knowledge/news.js';
 import { PERIODS, downloadCandles } from '../quotes/history.js';
+import { HabitWatch } from './habits.js';
+import { shiftOf } from './zones.js';
 
 const MINUTE = 60_000;
 const DAY = 86_400_000;
@@ -21,14 +24,6 @@ const PHASES = { before: { offset: -1, side: -1 }, after: { offset: 0, side: 1 }
 export const ENTRIES = { clock: [5], news: [-5, 0, 5] };
 const SETTLED = 10 * MINUTE; // after this time the broker has all candles of an event
 const REMEMBERED = 90 * DAY; // how far back a bot that was switched off looks for the events it has missed
-
-const formats = new Map();
-/** How far the clock of a zone is from UTC at a moment. */
-export function shiftOf(zone, t) {
-  if (!formats.has(zone)) formats.set(zone, new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }));
-  const part = Object.fromEntries(formats.get(zone).formatToParts(t).map(({ type, value }) => [type, Number(value)]));
-  return Date.UTC(part.year, part.month - 1, part.day, part.hour, part.minute) - Math.floor(t / MINUTE) * MINUTE;
-}
 
 /**
  * When an event comes, from <= time < to: `offset` minutes after the clock of `zone` shows `at` («14:09») on trading days.
@@ -91,7 +86,8 @@ const WAYS = { 5: -0.019, 60: -0.017, 240: -0.023 };
 const LONGEST = Math.max(...Object.keys(WAYS)), FARTHEST = 4; // steps: a bigger move counts as one of that size
 export const WAY_CANDLES = LONGEST + 2;
 
-export const hasWay = ({ kind, phase }) => kind === 'clock' || phase === 'before';
+/** Habits do not care for it: measured on their own trades it only did harm. */
+export const hasWay = ({ kind, phase }, { share } = {}) => !share && (kind === 'clock' || phase === 'before');
 
 /** @param {object[]} candles of a minute, the last one just closed @param {number} side of the event @returns {number} what to add to the log odds */
 export function wayOf(candles, side) {
@@ -105,6 +101,12 @@ export function wayOf(candles, side) {
 }
 
 export const afterWay = (chance, way) => 1 / (1 + (1 - chance) / chance * Math.exp(-way));
+
+/**
+ * Chance from which a minute that nobody has proven yet becomes an event. Blindly since May 2025, such habits won 72% of 441
+ * options, nearly all at minutes that later turned out to be proven ones; below it the new minutes won 57%, which pays nothing.
+ */
+const NEW_HABIT = 0.7;
 
 const LATEST = 30; // days of news: more of them would only hide a change
 const DOUBT = 30; // as many days of one pair weigh as much as what all pairs did
@@ -131,6 +133,8 @@ export class ClockWatch {
   #sql; #feed; #now; #events; #releases;
   /** The last day of the calendar of news, «2027-12-30». */
   lastNews;
+  /** What the bot has found itself, see habits.js. */
+  habits;
   #own = new Map(); // id of an event and a pair -> what the bot has seen since the study: Map(t -> results, one for every entry)
 
   /**
@@ -138,8 +142,9 @@ export class ClockWatch {
    * @param {{ until: number, events: object[] }} [options.clock] see src/knowledge/clock.js
    * @param {{ until: number, groups: object }} [options.news] see src/knowledge/news.js
    * @param {object} [options.releases] see src/knowledge/calendar.js
+   * @param {object} [options.habits] see src/knowledge/habits.js
    */
-  constructor({ sql, feed, clock = CLOCK, news = NEWS, releases = RELEASES, now = Date.now }) {
+  constructor({ sql, feed, clock = CLOCK, news = NEWS, releases = RELEASES, habits, now = Date.now }) {
     this.#sql = sql;
     this.#feed = feed;
     this.#now = now;
@@ -149,6 +154,7 @@ export class ClockWatch {
     ];
     this.#releases = Object.values(releases).map(({ zone, at, news: lists }) => ({ zone, at, days: new Set(Object.values(lists).flat()) }));
     this.lastNews = this.#releases.flatMap(({ days }) => [...days]).sort().at(-1);
+    this.habits = new HabitWatch({ sql, feed, habits, now, releases: (from, to) => this.releases(from, to) });
     sql.exec('CREATE TABLE IF NOT EXISTS clock_days (id TEXT, t INTEGER, results TEXT, PRIMARY KEY (id, t)) WITHOUT ROWID');
     for (const event of this.#events) for (const symbol of Object.keys(event.pairs)) this.#own.set(`${event.id} ${symbol}`, new Map());
     const oldest = Math.min(now(), ...this.#events.map(({ until }) => until));
@@ -159,25 +165,31 @@ export class ClockWatch {
    * The events between two moments in order of time, each with its pairs. The pairs of one event move together, so only
    * one of them is worth a stake. `release`: when the news comes out, `news`: which.
    * @returns {{ kind: 'clock' | 'news', at: number, minutes: number, on?: number | 'paydays', note?: string, phase?: 'before' | 'after', release?: number, news?: string[],
-   *   pairs: { symbol: string, side: number, chance: number, wins: number, losses: number }[] }[]}
+   *   pairs: { symbol: string, side: number, chance: number, wins?: number, losses?: number, share?: number[] }[] }[]} share: of a pair that is here by habit
    */
   moments(from, to) {
-    return this.#events.flatMap(event => timesOf(event, from, to).map(at => ({ ...describe(event, at), pairs: Object.keys(event.pairs).map(symbol => this.#record(event, symbol)) })))
-      .sort((a, b) => a.at - b.at);
+    const known = this.#events.flatMap(event => timesOf(event, from, to).map(at => ({ ...describe(event, at), pairs: Object.keys(event.pairs).map(symbol => this.#record(event, symbol)) })));
+    for (const { at, minutes, pairs } of this.habits.moments(from, to)) {
+      const same = known.find(event => event.kind === 'clock' && event.at === at && event.minutes === minutes);
+      const clear = pairs.filter(({ chance }) => chance >= NEW_HABIT);
+      if (same) same.pairs = [...same.pairs.map(pair => withHabit(pair, pairs)), ...clear.filter(({ symbol }) => !same.pairs.some(pair => pair.symbol === symbol))];
+      else if (clear.length) known.push({ kind: 'clock', at, minutes, pairs: clear });
+    }
+    return known.sort((a, b) => a.at - b.at);
   }
 
   /** When scheduled news comes out between two moments, whatever the prices do then. */
   releases(from, to) { return this.#releases.flatMap(release => timesOf(release, from, to)); }
 
   /**
-   * Finds out how the events that have passed since the study ended.
+   * Finds out how the events that have passed since the study ended, then the new days of the habits.
    * Returns how many requests it took, at most `maxRequests`; the rest waits for the next call.
    */
   async catchUp(maxRequests) {
     const now = this.#now();
     const missing = this.#events.flatMap(event => timesOf(event, Math.max(event.until, now - REMEMBERED), now - SETTLED).flatMap(t => Object.keys(event.pairs)
       .filter(symbol => !this.#own.get(`${event.id} ${symbol}`).has(t)).map(symbol => ({ event, symbol, t })))).slice(0, maxRequests);
-    if (!missing.length) return 0;
+    if (!missing.length) return this.habits.catchUp(maxRequests);
     const client = await this.#feed.client({ bulk: true });
     const error = (await Promise.allSettled(missing.map(async ({ event, symbol, t }) => {
       const id = `${event.id} ${symbol}`, side = sideOf(event, symbol);
@@ -195,6 +207,9 @@ export class ClockWatch {
     return { symbol, side: sideOf(event, symbol), ...(event.kind === 'news' ? newsRecord(event.pairs[symbol], event.usual, own) : dailyRecord(event.pairs[symbol], own.map(([result]) => result))) };
   }
 }
+
+/** Of two chances of the same pair the better one counts: blindly, each of them promised less than came. */
+const withHabit = (pair, habits) => ({ ...pair, chance: Math.max(pair.chance, habits.find(({ symbol, side }) => symbol === pair.symbol && side === pair.side)?.chance ?? 0) });
 
 const sideOf = (event, symbol) => event.side ?? event.pairs[symbol][0];
 

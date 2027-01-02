@@ -7,6 +7,7 @@ import { availableParallelism } from 'node:os';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { chanceOf as boomerangChance, partOf } from '../src/analysis/boomerang.js';
 import { ENTRIES, chanceOf, movesAt, newsChance, newsEvents, shareOf, timesOf } from '../src/analysis/clock.js';
+import { OPENS, busyOn, emptyMemory, habitAt, isTradingDay, learnDay, movesOf, pack, pastOf } from '../src/analysis/habits.js';
 import { FEATURES, LASTS, crowdOf, emptyBars, readBars } from '../src/analysis/recoil.js';
 import { WALKS } from '../src/analysis/seed.js';
 import { ReturnWatch } from '../src/analysis/returns.js';
@@ -36,6 +37,8 @@ const HELP = `Готує дані, з якими бот починає робо�
                                     → src/knowledge/news.js (двадцять хвилин; раз на рік, коли допишеш нові дні)
   npm run study -- boomerang        як часто ціна справжніх пар вертається після завеликої свічки → src/knowledge/boomerang.js
                                     (за ті самі місяці, що й clock; «boomerang 72» – за 72 місяці, перший раз довго)
+  npm run study -- habits 74        пам'ять кожної хвилини доби справжніх пар і доля звичних хвилин → data/study/habits;
+                                    далі cli/habits.py вчить на них модель → src/knowledge/habits.js
   npm run study -- recoil 74        усі різкі рухи справжніх пар у числах для моделі «Відскок» → data/study/recoil;
                                     далі cli/recoil.py вчить на них модель → src/knowledge/recoil.js`;
 
@@ -52,6 +55,7 @@ const CONNECTIONS = 8;
 const CLOCK_BLOCKS = 22; // months of minutes behind the clock
 const CLOCK_TEST = 6; // the first months, which the blind test only learns from
 const TRIALS = 6, TRIALS_FROM = 2; // the blind test of the boomerang: parts of the history, and how many of them are only learnt from
+const HABIT_DAYS = 100; // how much a memory must hold before its habits are studied
 const S5_BEGIN = Date.UTC(2025, 4, 15); // the broker has no candles of five seconds before
 const NEWS_LEAST = 0.65; // chance of a pair that is worth keeping in the table of the news: in the blind test lower ones did not pay
 const NEWS_DAYS = 5; // of a pair at such news, before anything is said about it
@@ -64,7 +68,7 @@ const STILL = 30 * DAY; // a pair without a move for so long is frozen: the brok
 const fileOf = (source, symbol, block) => `${FOLDER}/${source}/${encodeURIComponent(symbol)}.${block}.bin`;
 const unitOf = source => (SOURCES[source].periodS < 60 ? 5000 : 60_000);
 
-const commands = { walks: saveWalks, download, setups: measure, clock: studyClock, news: studyNews, boomerang: studyBoomerang, recoil: saveJumps };
+const commands = { walks: saveWalks, download, setups: measure, clock: studyClock, news: studyNews, boomerang: studyBoomerang, habits: saveHabits, recoil: saveJumps };
 const command = isMainThread ? commands[process.argv[2]] : count;
 if (command) await command(); else console.log(HELP);
 process.exit(0);
@@ -272,6 +276,44 @@ async function studyBoomerang() {
 export const BOOMERANG = {\n  from: ${from},\n  until: ${until},\n${block('rules', measured.rules)}\n${block('pairs', measured.pairs)}\n${block('results', results)}\n${block('series', series)}\n};\n`);
 }
 
+/** The days of a pair, one after another: the same that the bot learns every evening. */
+function* daysOf({ n, start, o, c }, releases) {
+  const near = Map.groupBy(releases.map(t => t / 60_000), t => Math.floor(t / 1440));
+  for (let day = start / 1440; (day + 1) * 1440 <= start + n; day++) {
+    const from = day * 1440 - start, busy = busyOn(day, [day - 1, day, day + 1].flatMap(other => near.get(other) ?? []));
+    yield { day, busy, bars: { o: o.subarray(from, from + 1440), c: c.subarray(from, from + 1440) } };
+  }
+}
+
+/**
+ * Lets the memory of every real pair live through the years, for cli/habits.py. Files: `x` – Float32, the number of the pair
+ * and a row of habitAt() for every minute that stood out on the morning of its day; `y` – Int8, how an option that follows
+ * the habit ended, opened at once and a minute late; `t` – Int32, the minute it opens; `json` – the memories at the end.
+ */
+async function saveHabits() {
+  const { pairs, blocks, from, until, releases } = await realMinutes(Number(process.argv[3] ?? CLOCK_BLOCKS));
+  const symbols = pairs.map(({ symbol }) => symbol).filter(symbol => !FROZEN.includes(symbol)), start = Math.floor(from / DAY) * 1440, n = until / 60_000 - start;
+  const files = Object.fromEntries(['x', 'y', 't'].map(name => [name, openSync(`${FOLDER}/habits.${name}`, 'w')])), memories = {};
+  for (const [pair, symbol] of symbols.entries()) {
+    const memory = emptyMemory(), x = [], y = [], t = [], opens = OPENS[symbol] ?? 0;
+    for (const { day, busy, bars } of daysOf(await readMinutes(symbol, blocks, start, n), releases)) {
+      if (isTradingDay(day) && memory.weights[1] > HABIT_DAYS) {
+        const moves = movesOf(bars, opens);
+        for (let i = opens; i < 1440; i++) {
+          const habit = moves[i] && !busy[i] ? habitAt(memory, day, i) : null;
+          if (habit) { x.push(pair, ...habit.row); y.push(moves[i] * habit.side, moves[i + 1] * habit.side); t.push(day * 1440 + i); }
+        }
+      }
+      learnDay(memory, day, bars, { busy, opens });
+    }
+    writeSync(files.x, new Float32Array(x)); writeSync(files.y, new Int8Array(y)); writeSync(files.t, new Int32Array(t));
+    memories[symbol] = pack(memory);
+    console.log(`${symbol}: ${t.length}`);
+  }
+  Object.values(files).forEach(closeSync);
+  await save(`${FOLDER}/habits.json`, JSON.stringify({ from, until, pairs: memories }));
+}
+
 /**
  * Every jump of the real pairs as the bot would have seen it, for cli/recoil.py. Files: `x` – Float32, a row of FEATURES
  * for every jump; `y` – Int8, how an option against the move ended, opened at once and a minute late; `t` – Int32, the minute it opens.
@@ -282,18 +324,19 @@ async function saveJumps() {
   const busy = new Uint8Array(n + 10), crowd = new Uint8Array(n), all = [];
   for (const t of releases) for (let minute = -7; minute <= 2; minute++) busy[t / 60_000 - start + minute] = 1;
   for (const symbol of symbols) {
-    const rows = await joinRows(symbol, blocks), bars = emptyBars(n, start), { o, h, l, c, real } = bars;
-    for (let i = 0, k = 0, last = rows[1]; i < n; i++) {
-      if (rows[k] === start + i) { [o[i], h[i], l[i], c[i]] = [rows[k + 1], rows[k + 2], rows[k + 3], last = rows[k + 4]]; real[i] = h[i] > l[i] ? 1 : 0; k += 5; } else o[i] = h[i] = l[i] = c[i] = last;
-    }
+    const bars = await readMinutes(symbol, blocks, start, n);
     all.push(bars);
     crowdOf(bars).forEach((jumps, i) => { crowd[i] += jumps; });
   }
   const files = Object.fromEntries(['x', 'y', 't'].map(name => [name, openSync(`${FOLDER}/recoil.${name}`, 'w')]));
   for (const [pair, symbol] of symbols.entries()) {
-    const { side, jump, row } = readBars(all[pair], pair, crowd), { o, c } = all[pair], found = [];
-    for (let i = 9000; i < n - LASTS - 1; i++) if (jump[i] && !busy[i] && isOpen(symbol, start + i + 1, LASTS)) found.push(i);
-    writeSync(files.x, new Float32Array(found.flatMap(row)));
+    const memory = emptyMemory(), { side, jump, row } = readBars(all[pair], pair, crowd, (t, s) => pastOf(memory, Math.floor(t / 1440), t % 1440, s)), { o, c } = all[pair], found = [], rows = [];
+    for (const { day, busy: atNews, bars } of daysOf(all[pair], releases)) { // the memory knows only the days before
+      const first = day * 1440 - start;
+      for (let i = Math.max(9000, first); i < Math.min(first + 1440, n - LASTS - 1); i++) if (jump[i] && !busy[i] && isOpen(symbol, start + i + 1, LASTS)) { found.push(i); rows.push(...row(i)); }
+      learnDay(memory, day, bars, { busy: atNews, opens: OPENS[symbol] });
+    }
+    writeSync(files.x, new Float32Array(rows));
     writeSync(files.y, new Int8Array(found.flatMap(i => [0, 1].map(late => -side[i] * Math.sign(c[i + LASTS + late] - o[i + 1 + late])))));
     writeSync(files.t, new Int32Array(found.map(i => start + i + 1)));
     console.log(`${symbol}: ${found.length}`);
@@ -301,6 +344,15 @@ async function saveJumps() {
   }
   Object.values(files).forEach(closeSync);
   await save(`${FOLDER}/recoil.json`, JSON.stringify({ features: FEATURES, pairs: symbols, digits: symbols.map(symbol => pairs.find(pair => pair.symbol === symbol).digits), from, until }));
+}
+
+/** The candles of a minute of one pair on an axis without holes, see toBars(). */
+async function readMinutes(symbol, blocks, start, n) {
+  const rows = await joinRows(symbol, blocks), bars = emptyBars(n, start), { o, h, l, c, real } = bars;
+  for (let i = 0, k = 0, last = rows[1]; i < n; i++) {
+    if (rows[k] === start + i) { [o[i], h[i], l[i], c[i]] = [rows[k + 1], rows[k + 2], rows[k + 3], last = rows[k + 4]]; real[i] = h[i] > l[i] ? 1 : 0; k += 5; } else o[i] = h[i] = l[i] = c[i] = last;
+  }
+  return bars;
 }
 
 /** All candles of a minute of one pair, the oldest first. */

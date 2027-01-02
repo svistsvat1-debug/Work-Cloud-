@@ -73,7 +73,7 @@ const GRACES = { boomerang: BOOMERANG_GRACE, recoil: RECOIL_GRACE };
 /** Kinds whose option is worth opening only until a certain second. */
 export const hasDeadline = kind => isEvent(kind) || kind in GRACES;
 /** Until when it may still be opened; an event – provided that the option closes at the exact minute. Measured, see docs/SIGNALS.md. */
-const deadline = ({ kind, t, details: { phase, at } }) => (kind in GRACES ? at + GRACES[kind] : t + (kind === 'clock' ? 20 : phase === 'before' ? 40 : 5) * 1000);
+const deadline = ({ kind, t, details: { phase, at, share } }) => (kind in GRACES ? at + GRACES[kind] : t + (share ? 10 : kind === 'clock' ? 20 : phase === 'before' ? 40 : 5) * 1000);
 export const isOver = (signal, now) => now > deadline(signal);
 
 /** When to open an option that has a deadline. The message is brought up to date once a minute, so it must stay true for the whole of it. */
@@ -111,11 +111,11 @@ export function whyText(signal, asset, { zone }) {
 }
 
 /** How to open an event in the terminal. An option set to close at an exact minute forgives a late hand, one with a duration does not. */
-function howToOpen({ kind, t, closes, details: { phase } }, zone) {
+function howToOpen({ kind, t, closes, details: { phase, share } }, zone) {
   return [
     `🏁 Найнадійніше – режим «Flag»: натисни на поле часу в терміналі, перемкни «Standard» на «Flag» і постав закриття рівно о <b>${clock(closes, zone)}</b> (<a href="${FLAG_VIDEO}">ролик Pocket Option</a>). ${phase === 'before'
       ? `Тоді секунда входу майже не важить: відкривай будь-коли з ${exactly(t - MINUTE, zone)} до ${exactly(closes - 10_000, zone)}.` : `Тоді ${phase === 'after' ? 'маєш 5 секунд' : 'кілька секунд запізнення нічого не змінять'}.`}`,
-    `Без нього постав тривалість – ${duration((closes - t) / 1000)} – і натисни рівно о ${exactly(t, zone)}.${kind === 'news' ? ' Тут навіть 5 секунд запізнення – забагато.' : ''}`,
+    `Без нього постав тривалість – ${duration((closes - t) / 1000)} – і натисни рівно о ${exactly(t, zone)}.${kind === 'news' ? ' Тут навіть 5 секунд запізнення – забагато.' : share ? ' Перші 10 секунд запізнення нічого не міняють, а 20 коштують уже 5%.' : ''}`,
   ];
 }
 
@@ -130,15 +130,19 @@ const boomerangReason = ({ rule, at, size, row, others }, asset, side, zone) => 
 
 const recoilReason = ({ minutes, size, crowd, others }, asset, side) => [
   `⚡️ За ${minutes} ${plural(minutes, 'хвилину', 'хвилини', 'хвилин')} пара пішла ${side > 0 ? 'вниз' : 'вгору'} у ${number(size, 1)} раза далі, ніж зазвичай.${crowd ? ` Так само різко рухаються ще ${crowd} ${plural(crowd, 'пара', 'пари', 'пар')}.` : ''} Після такого ривка справжня пара часто трохи вертається, тому ставимо проти.`,
-  'Не кожен ривок вертається, тому шанс рахує модель. Вона вивчила 5,2 мільйона різких рухів 19 пар за 6 років: дивиться на годину й хвилину, пару, розмір ривка, місце ціни за добу та чи рухаються інші пари.',
-  'Перевірка наосліп, 2024–2026: сигнали від 60% – 1397 угод, у плюс 63,3%; на хвилину пізніше – 63,5%. Останній рік слабший: 61,1%.', ...othersLine(others),
+  'Не кожен ривок вертається, тому шанс рахує модель. Вона вивчила 5,2 мільйона різких рухів 19 пар за 6 років: дивиться на годину й хвилину, пару, розмір ривка, місце ціни за добу, чи рухаються інші пари і як ця пара поводилась о цій самій хвилині в минулі дні.',
+  'Перевірка наосліп, 2024–2026: сигнали від 60% – 1461 угода, у плюс 66,4%; на хвилину пізніше – 65,3%. Останній рік: 65,4%.', ...othersLine(others),
 ];
 
 const WAY = 0.03; // log odds: what the price has done before an event is worth a word when it moves the chance by almost a percent
-const clockReason = ({ on, wins, losses, freshWins, freshLosses, note, others, way = 0 }, asset, side) => [
+const habitReason = ({ share: [lately, long], others }, asset, side) => [
+  `Звична хвилина: в останні місяці ця пара о цій порі йшла ${side > 0 ? 'вгору' : 'вниз'} у ${percent(lately)} днів, а за довший час – у ${percent(long)}. Я сам знаходжу такі хвилини й щовечора перевіряю, чи звичка ще жива.`,
+  'Шанс у сигналі нижчий за ці числа, бо найкращі хвилини минулого завжди виглядають трохи краще, ніж вони є.', ...othersLine(others),
+];
+const clockReason = ({ on, wins, losses, freshWins, freshLosses, note, others, way = 0, share }, asset, side) => (share ? habitReason({ share, others }, asset, side) : [
   `${capital(often(on))} о цій порі пара найчастіше йде ${side > 0 ? 'вгору' : 'вниз'}: так було ${wins} ${among(wins + losses)} разів, за останні 60 – ${freshWins} ${among(freshWins + freshLosses)}.${note ? ` ${note}` : ''}`,
   ...wayLine(way), ...othersLine(others),
-];
+]);
 const wayLine = way => (Math.abs(way) < WAY ? [] : [way > 0 ? 'Перед цим ціна йшла в інший бік, і так воно збувається частіше.' : 'Ціна вже трохи пройшла в цей бік заздалегідь, тому шанс я знизив.']);
 
 const newsReason = ({ phase, release, news, wins, losses, lateWins, lateLosses, others, way = 0 }, asset, side, zone) => [
@@ -454,7 +458,7 @@ const sourceLine = sources => `Джерело: ${sources.map(([name, url]) => (u
 
 /** How many returns a week every threshold brings, measured on three months of all pairs; and how many boomerangs and recoils, in the blind test of 2024-2026. */
 const RETURNS_A_WEEK = { 0.55: 40, 0.58: 26, 0.6: 16, 0.65: 6, 0.7: 3, 0.75: 2 };
-const JUMPS_A_WEEK = { 0.55: 59, 0.58: 25, 0.6: 14, 0.65: 3 };
+const JUMPS_A_WEEK = { 0.55: 60, 0.58: 25, 0.6: 14, 0.65: 3 };
 
 /** `events`: how many events of this week are above the threshold. */
 export function settingsMenu(settings, { now, ai, events }) {
@@ -486,9 +490,8 @@ export const zonesMenu = now => ({
 /** Sent once after an update, see VERSION in bot.js. */
 export const UPDATE = `🆕 <b>Я оновився.</b>
 
-⚡️ Новий сильний сигнал для скальпінгу – «Відскок»: справжня пара різко стрибнула, і модель рахує, чи вона вернеться за 5 хвилин. Наосліп на 2024–2026: 1397 угод, у плюс 63%. Разом із «Бумерангом» – близько 14 сигналів на тиждень, у будні.
-⏰ На вхід є хвилина: запізнення в її межах нічого не змінило.
-🔁 Якщо береш догони, серія тепер спільна для обох.`;
+⚡️ «Відскок» став точнішим: тепер він пам’ятає, як пара поводилась о цій самій хвилині в минулі дні. Наосліп на 2024–2026: 1461 угода, у плюс 66% (було 63%).
+🕑 Я щовечора вчуся на дні, що минув: які хвилини доби ведуть пару в один бік. Якщо знайдеться нова надійна (від 70%), надішлю її сам.`;
 
 export const HELLO = `👋 <b>Я – Торговий бот-сигнальщик.</b> Працюю лише для тебе.
 

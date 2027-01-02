@@ -6,13 +6,12 @@ It tests the model blindly, every year by what was known before it, and writes s
 import json, sys, time
 import lightgbm as lgb
 import numpy as np
+from payouts import BEST, PAYOUTS
 
 FOLDER = sys.argv[1] if len(sys.argv) > 1 else 'data/study'
 TREES, LEAVES = 200, 15
+SEEDS = (7, 11, 23)  # three models that saw different parts of the data: together they err less than any of them
 BLIND = (2024, 2025, 2026)
-# Usual payouts of the broker in per cent; a pair below BEST is not worth opening.
-PAYOUTS = dict(CADCHF=83, GBPCHF=83, USDJPY=83, EURUSD=82, AUDJPY=82, USDCHF=78, GBPCAD=73, AUDUSD=73, EURJPY=68, GBPAUD=68, USDCAD=68, AUDCAD=66, EURCHF=63, EURGBP=63, GBPJPY=63, GBPUSD=61, AUDCHF=61, CADJPY=58, CHFJPY=35)
-BEST = 0.7
 LASTS = 5  # minutes
 
 about = json.load(open(f'{FOLDER}/recoil.json'))
@@ -28,10 +27,15 @@ target = np.where(decided > 0, (y > 0).sum(1) / np.maximum(decided, 1), np.nan) 
 year = t.astype('datetime64[m]').astype('datetime64[Y]').astype(int) + 1970
 
 
-def learn(rows, trees=TREES):
+def learn(rows):
     rows = rows[np.isfinite(target[rows])]
-    options = dict(objective='cross_entropy', learning_rate=0.08, num_leaves=LEAVES, min_data_in_leaf=3000, feature_fraction=0.5, bagging_fraction=0.5, bagging_freq=1, lambda_l2=20, max_bin=127, num_threads=4, verbose=-1, seed=7)
-    return lgb.train(options, lgb.Dataset(x[rows], target[rows], feature_name=names, categorical_feature=['pair']), trees)
+    data = lgb.Dataset(x[rows], target[rows], feature_name=names, categorical_feature=['pair'])
+    options = dict(objective='cross_entropy', learning_rate=0.08, num_leaves=LEAVES, min_data_in_leaf=3000, feature_fraction=0.5, bagging_fraction=0.5, bagging_freq=1, lambda_l2=20, max_bin=127, num_threads=4, verbose=-1)
+    return [lgb.train(options | dict(seed=seed), data, TREES) for seed in SEEDS]
+
+
+def predict(models, rows):
+    return 1 / (1 + np.exp(-np.mean([model.predict(x[rows], raw_score=True) for model in models], 0)))
 
 
 def trades(chance, mask, least):
@@ -57,26 +61,25 @@ if __name__ == '__main__':
     blind = np.full(len(t), np.nan)
     for one in BLIND:
         begin, rows = time.time(), np.flatnonzero(year == one)
-        blind[rows] = learn(np.flatnonzero(year < one)).predict(x[rows])
+        blind[rows] = predict(learn(np.flatnonzero(year < one)), rows)
         print(f'{one}: {time.time() - begin:.0f} s', flush=True)
     np.save(f'{FOLDER}/recoil.blind.npy', blind)
     known = np.isfinite(blind)
     for least in (0.56, 0.58, 0.6, 0.62, 0.65):
         describe(f'from {100 * least:.0f}%', trades(blind, known, least), blind)
 
-    model = learn(np.arange(len(t)))
-    model.save_model(f'{FOLDER}/recoil.txt')
+    models = learn(np.arange(len(t)))
 
     def pack(node):
         if 'leaf_value' in node:
-            return round(node['leaf_value'], 5)
+            return round(node['leaf_value'] / len(models), 6)
         if node['decision_type'] == '==':
             border = sum(1 << int(pair) for pair in node['threshold'].split('||'))
         else:
             border = float(f"{node['threshold']:.5g}")
         return [node['split_feature'], border, pack(node['left_child']), pack(node['right_child'])]
 
-    trees = [pack(tree['tree_structure']) for tree in model.dump_model()['tree_info']]
+    trees = [pack(tree['tree_structure']) for model in models for tree in model.dump_model()['tree_info']]
     lines = ',\n'.join('    ' + json.dumps(tree, separators=(',', ':')) for tree in trees)
     digits = ', '.join(f'{pair}: {digit}' for pair, digit in zip(pairs, about['digits']))
     with open('src/knowledge/recoil.js', 'w') as file:

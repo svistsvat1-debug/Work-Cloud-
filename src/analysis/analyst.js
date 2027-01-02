@@ -30,6 +30,7 @@ const SHORTEST_RETURN = 1800; // seconds: shorter options give a return too litt
 const WORTH = 0.01; // a shorter option is taken when it promises almost as much as the best one
 // Payouts of OTC pairs wander between 20% and 92%. A low one reaches a good one within an hour about every second time.
 const PATIENCE = { payout: 85, hope: 0.013 }; // hope: the chance of that within the next minute
+const HABITS_SHOWN = 4; // of one pair
 const NEWS_AROUND = 15 * MINUTE; // so near to scheduled news the chart of a real pair tells nothing
 const LONGEST = 4 * HOUR; // the longest option there is
 const CANDLES = 1000;
@@ -130,7 +131,7 @@ export class Analyst {
       const options = pairs.map(pair => ({ pair, asset: this.#feed.assets.get(pair.symbol) }))
         .filter(({ asset }) => asset?.expiries.includes(minutes * 60) && isTraded(asset, at, at + minutes * MINUTE) && (!soon || (asset.active && !this.#isFrozen(asset))))
         .map(({ pair, asset }) => {
-          const way = clock.hasWay({ kind, ...about }) ? wayOf(pair.symbol, pair.side) : 0, chance = this.#experience.chance(kind, clock.afterWay(pair.chance, way));
+          const way = clock.hasWay({ kind, ...about }, pair) ? wayOf(pair.symbol, pair.side) : 0, chance = this.#experience.chance(kind, clock.afterWay(pair.chance, way));
           return { kind, asset, at, expiry: minutes * 60, side: pair.side, chance, value: expectedValue(chance, asset.payout), view: { ...pair, ...about, way } };
         })
         .sort((a, b) => (soon ? b.value - a.value : b.chance - a.chance));
@@ -140,7 +141,7 @@ export class Analyst {
 
   /** The same for events a few minutes ahead, whose chance already depends on the way of every pair. */
   async nextEvents(from, to) {
-    const symbols = this.#clock.moments(from, to).filter(clock.hasWay).flatMap(({ pairs }) => pairs.map(({ symbol }) => symbol)).filter(symbol => this.#feed.assets.get(symbol)?.active);
+    const symbols = this.#clock.moments(from, to).flatMap(({ pairs, ...about }) => pairs.filter(pair => clock.hasWay(about, pair)).map(({ symbol }) => symbol)).filter(symbol => this.#feed.assets.get(symbol)?.active);
     const candles = new Map(await Promise.all([...new Set(symbols)].map(async symbol =>
       [symbol, await this.#recorder.candles(symbol, PERIODS.m1, clock.WAY_CANDLES).then(({ closed }) => closed, () => [])]))); // without candles the chance stays as it is
     return this.events(from, to, { wayOf: (symbol, side) => clock.wayOf(candles.get(symbol) ?? [], side) });
@@ -187,7 +188,7 @@ export class Analyst {
     }
     const crowd = new Uint8Array(recoil.HISTORY).fill(seen.reduce((sum, { bars }) => sum + recoil.crowdOf(bars)[last], 0)); // only its last minute is asked for
     const options = seen.flatMap(({ asset, bars }) => {
-      const { side, jump, row } = recoil.readBars(bars, pairs.indexOf(asset.symbol), crowd);
+      const { side, jump, row } = recoil.readBars(bars, pairs.indexOf(asset.symbol), crowd, this.#clock.habits.past(asset.symbol));
       if (!jump[last]) return [];
       const chance = this.#experience.chance('recoil', recoil.chanceOf(row(last), this.#model));
       return [{ kind: 'recoil', asset, expiry: recoil.EXPIRY, side: -side[last], chance, value: expectedValue(chance, asset.payout), view: { at: opens * MINUTE, chance, ...recoil.jumpOf(row(last)), crowd: crowd[last] - 1 } }];
@@ -316,14 +317,15 @@ export class Analyst {
     return { asset, frozen, back: asset.otc ? this.#bestReturn(asset, this.#now()) : null, events: this.#eventsOf(asset.symbol), technical: technical && await this.timed(technical), trends: views.map(({ name, trend }) => ({ name, side: trend })) };
   }
 
-  /** The events of a week in which a pair takes part, the nearest first: every minute of the day once, every phase of the news once. */
+  /** The events of a week in which a pair takes part, the nearest first: every minute of the day once, every phase of the news once, and only its clearest habits. */
   #eventsOf(symbol) {
     const now = this.#now(), found = new Map();
     for (const { kind, at, minutes, phase, on, pairs } of this.#clock.moments(now, now + 7 * DAY)) {
       const pair = pairs.find(one => one.symbol === symbol), sort = phase ?? at % DAY;
       if (pair && !found.has(sort)) found.set(sort, { ...pair, chance: this.#experience.chance(kind, pair.chance), kind, phase, on, at, expiry: minutes * 60 });
     }
-    return [...found.values()];
+    const habits = [...found.values()].filter(({ share }) => share).sort((a, b) => b.chance - a.chance).slice(0, HABITS_SHOWN);
+    return [...found.values()].filter(one => !one.share || habits.includes(one));
   }
 
   /** When scheduled news comes out, from the last ones that may still be felt to those that the longest option could meet. */

@@ -162,6 +162,9 @@ export function describe({ kind, asset, expiry, side, chance, view }) {
       'шанс повернення за час угоди, %': percent(view.back), 'ціна зараз': view.price, 'ціна, до якої має стрибнути': view.target,
     };
   }
+  if (kind === 'clock' && view.share) {
+    return { ...common, тип: 'звична хвилина: у цей час пара йде в один бік', 'як часто так було в останні місяці, %': percent(view.share[0]), 'за довший час, %': percent(view.share[1]) };
+  }
   if (kind === 'clock') {
     return {
       ...common, тип: `рух за годинником, ${view.on === 'paydays' ? 'у дні розрахунків у Японії' : view.on ? 'щотижневий' : 'щоденний'}`, 'скільки разів так і було / ні': [view.wins, view.losses],

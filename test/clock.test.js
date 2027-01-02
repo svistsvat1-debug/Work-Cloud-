@@ -21,9 +21,11 @@ const daily = {
     events: [{ zone: 'Europe/Berlin', at: '13:10', minutes: 2, note: 'Банки фіксують курс.', pairs: { USDCHF: [1, 450, 150, 45, 15], CHFJPY: [-1, 440, 160, 42, 18] } }],
   },
   news: { until: 0, groups: {} },
+  habits: { trees: [], pairs: {} },
 };
 const NEWS_AT = Date.UTC(2027, 0, 6, 12, 12);
 const news = {
+  habits: { trees: [], pairs: {} },
   clock: { until: 0, events: [] },
   releases: {
     bank: { zone: 'Europe/London', at: '12:12', news: { 'рішення банку': ['2027-01-05', '2027-01-06'], 'звіт банку': ['2027-01-06'] } },

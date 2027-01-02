@@ -25,7 +25,8 @@ function walk(last = [], { count = HISTORY, flip = 1 } = {}) {
   });
 }
 const crowd = new Uint8Array(HISTORY).fill(2);
-const read = candles => readBars(toBars(candles, 5, END), 3, crowd);
+const known = t => [0.1, 0.2, 0.3, 0.4, 0.5, 0.6].map(x => (t % 2 ? x : -x)); // what the minute is known for
+const read = candles => readBars(toBars(candles, 5, END), 3, crowd, known);
 
 test('ривок угору й такий самий униз модель бачить однаково, лише бік інший', () => {
   const up = read(walk([30, 40, 50])), down = read(walk([30, 40, 50], { flip: -1 })), last = HISTORY - 1;
@@ -45,7 +46,7 @@ test('пропущені хвилини стоять на останній ці�
   const all = walk([30, 40, 50]), bars = toBars(all.toSpliced(-20, 5), 5, END);
   assert.deepEqual([...bars.real.slice(-22, -12)], [1, 1, 0, 0, 0, 0, 0, 1, 1, 1]);
   assert.equal(bars.c[HISTORY - 17], bars.c[HISTORY - 21]);
-  assert.equal(readBars(toBars(all.slice(0, -1), 5, END), 3, crowd).jump[HISTORY - 1], 0, 'остання хвилина без котировок – сигналу немає');
+  assert.equal(readBars(toBars(all.slice(0, -1), 5, END), 3, crowd, known).jump[HISTORY - 1], 0, 'остання хвилина без котировок – сигналу немає');
   const short = walk([], { count: 100 });
   assert.equal(toBars(short, 5, END).c[0], Math.round(short[0].o * 1e5), 'до першої свічки – її відкриття, а не нуль');
   assert.equal(crowdOf(toBars(all, 5, END)).at(-1), 1);
@@ -59,7 +60,7 @@ test('дерева: гілка за числом, гілка за парою, ш
 test('справжня модель: кожна гілка веде до відомого числа, і ніде немає обіцянок понад виміряне', () => {
   const check = node => { if (!Array.isArray(node)) return assert.ok(Math.abs(node) < 1); assert.ok(node.length === 4 && node[0] in FEATURES && Number.isFinite(node[1])); check(node[2]); check(node[3]); };
   RECOIL.trees.forEach(check);
-  assert.equal(RECOIL.trees.length, 200);
+  assert.equal(RECOIL.trees.length, 600);
   const { row } = read(walk([30, 40, 50])), chances = Object.keys(RECOIL.pairs).flatMap((_, pair) => [HISTORY - 1, HISTORY - 60, HISTORY - 700].map(i => chanceOf(row(i).with(0, pair), RECOIL)));
   for (const chance of chances) assert.ok(chance > 0.3 && chance < 0.8, String(chance));
 });
@@ -73,7 +74,7 @@ const wave = (t, height) => height * (Math.min(1, Math.max(0, (t - JUMP) / MINUT
 const SURE = { pairs: { GBPCHF: 5, USDJPY: 3 }, trees: [[FEATURES.indexOf('z3'), 4, -1, 0.6]] }; // 65% for a jump of more than four usual moves
 
 function start(broker, releases = {}) {
-  const telegram = new FakeTelegram(), timetable = { clock: { until: 0, events: [] }, news: { until: 0, groups: {} }, releases };
+  const telegram = new FakeTelegram(), timetable = { habits: { trees: [], pairs: {} }, clock: { until: 0, events: [] }, news: { until: 0, groups: {} }, releases };
   const bot = new Bot({ sql: openStorage(), walks: {}, timetable, recoil: SURE, openSocket: broker.openSocket, fetch: telegram.fetch, secrets: { TELEGRAM_BOT_TOKEN: 'token' } });
   const cycle = () => during(bot.update().then(() => bot.work()));
   const run = async until => {
@@ -100,7 +101,7 @@ test('сигнал приходить одразу після ривка, одн
   assert.equal(bot.journal.open().length, 1);
   telegram.press('🔍 Чому');
   await pass(500);
-  assert.match(telegram.last.text, /⚡️ За 3 хвилини пара пішла вгору у \d+,\d раза далі, ніж зазвичай\. Так само різко рухаються ще 1 пара\.[^]+1397 угод[^]+USDJPY[^]+💰 Виплата 83%/);
+  assert.match(telegram.last.text, /⚡️ За 3 хвилини пара пішла вгору у \d+,\d раза далі, ніж зазвичай\. Так само різко рухаються ще 1 пара\.[^]+1461 угода[^]+USDJPY[^]+💰 Виплата 83%/);
   assert.match(telegram.pictures[0].caption, /^<b>M1<\/b>/);
   await run(JUMP + 2 * MINUTE);
   assert.equal(telegram.texts.find(isRecoil).split('\n')[3], '⌛️ Час минув, не відкривай');

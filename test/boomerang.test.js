@@ -128,7 +128,7 @@ const wave = (at, height, back) => t => height * (Math.min(1, Math.max(0, (t - a
 
 function start(broker, releases = {}) {
   const telegram = new FakeTelegram();
-  const timetable = { clock: { until: 0, events: [] }, news: { until: 0, groups: {} }, releases };
+  const timetable = { habits: { trees: [], pairs: {} }, clock: { until: 0, events: [] }, news: { until: 0, groups: {} }, releases };
   const bot = new Bot({ sql: openStorage(), walks: {}, timetable, recoil: { pairs: {}, trees: [] }, openSocket: broker.openSocket, fetch: telegram.fetch, secrets: { TELEGRAM_BOT_TOKEN: 'token' } });
   const cycle = () => during(bot.update().then(() => bot.work()));
   const run = async until => {
