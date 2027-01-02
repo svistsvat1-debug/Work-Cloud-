@@ -1,6 +1,9 @@
 // Cloudflare: one object keeps the bot alive around the clock, the page in public/ shows its quotes.
 
 import { DurableObject } from 'cloudflare:workers';
+import script from '../public/app.js';
+import page from '../public/index.html';
+import style from '../public/style.css';
 import { Bot } from './bot.js';
 import { openWorkerSocket } from './po/sockets.js';
 import { PERIODS } from './quotes/history.js';
@@ -11,8 +14,13 @@ const DAY = 24 * 60 * MINUTE;
 const CHART_CANDLES = 1000;
 const MAX_LIVE = 4; // pairs streamed at once: each one takes about 17% of the free daily limit if it runs all day
 
+// The files travel inside the program, so a key that may only change Workers is enough to publish everything.
+const FILES = { '/': [page, 'text/html'], '/app.js': [script, 'text/javascript'], '/style.css': [style, 'text/css'] };
+
 export default {
   fetch(request, env) {
+    const [text, type] = FILES[new URL(request.url).pathname] ?? [];
+    if (text) return new Response(text, { headers: { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'max-age=300' } });
     return quotes(env).fetch(request);
   },
   async scheduled(event, env) {

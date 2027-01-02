@@ -4,8 +4,8 @@
   "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
-  // The page. Cloudflare serves these files for free, without waking the bot.
-  "assets": { "directory": "./public" },
+  // The page is a part of the program: src/worker.js imports its files as text.
+  "rules": [{ "type": "Text", "globs": ["**/public/*"], "fallthrough": false }],
   // One object that lives around the clock: it holds the connection to the broker and the archive of quotes.
   "durable_objects": { "bindings": [{ "name": "QUOTES", "class_name": "QuoteHub" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["QuoteHub"] }],
