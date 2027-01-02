@@ -37,7 +37,7 @@ test('кожен режим дає угоду своєї тривалості, �
     assert.equal(signal.kind, to === 30 ? 'turbo' : 'technical');
     if (signal.kind === 'turbo') {
       assert.match(signal.symbol, /_otc$/, 'на справжній парі угод коротших за хвилину немає, хоч виплата там найвища');
-      assert.match(telegram.last.text, /^🚀 <b>.+<\/b>\n⏱ <b>(15|30) секунд<\/b>, відкривай одразу\n/);
+      assert.match(telegram.last.text, /^🚀 <b>.+<\/b> · \d\d%\n.+\n⏱ <b>(15|30) секунд<\/b>$/);
     }
     assert.match(JSON.stringify(telegram.last.buttons), /Чому.+Інший сигнал/);
   }
@@ -63,7 +63,7 @@ test('оновлення: про нові кнопки власник дізна
   assert.ok(fresh.telegram.texts.every(text => !text.startsWith('🆕')));
 });
 
-test('сторінки «Чого я навчився» і «Рейтинг»', async () => {
+test('сторінки «Розбір мінусів» і «Рейтинг»', async () => {
   const { bot, telegram, cycle } = start({ broker: new FakeBroker({ pairs: { EURUSD_otc: 92 } }) });
   await cycle();
   telegram.write('/start');
@@ -71,14 +71,15 @@ test('сторінки «Чого я навчився» і «Рейтинг»', 
   for (const price of [0.5, 0.5, 0.5, 1.5]) bot.journal.add({ kind: 'technical', asset: { symbol: 'EURUSD_otc', payout: 90 }, side: 1, expiry: 60, chance: 0.5, price, details: { agree: [{ id: 'pinBar' }], against: [] } });
   await pass(2 * MINUTE, 1000);
   await cycle();
-  assert.equal(telegram.texts.filter(text => text.includes('🧠 Вірю більше: Пін-бар.')).length, 3);
-  assert.equal(telegram.texts.filter(text => text.includes('🧠 Менше: Пін-бар.')).length, 1);
+  assert.deepEqual(telegram.texts.filter(text => text.includes('EURUSD')).sort(), ['✅ Плюс · EURUSD OTC ⬆️', '✅ Плюс · EURUSD OTC ⬆️', '✅ Плюс · EURUSD OTC ⬆️', '❌ Мінус · EURUSD OTC ⬆️'], 'лише результат, без висновків');
   telegram.write('📊 Статистика');
   await pass(500);
   assert.match(telegram.last.text, /⚪️ Технічні: <b>3 з 4<\/b> у плюс/);
-  telegram.press('Чого я навчився');
+  await pass(2 * MINUTE, 1000);
+  await cycle();
+  telegram.press('Розбір мінусів');
   await pass(500);
-  assert.match(telegram.last.text, /власних сигналах: 4<\/b>[^]+<b>Вірю більше<\/b>\n• Пін-бар – 3 з 4[^]+<b>Пари<\/b>\n• EURUSD_otc – 3 з 4/);
+  assert.match(telegram.last.text, /Розбір мінусів за 30 днів: 1<\/b>\n\n[^]+– 1\n[^]+висновків не роблю[^]+на всіх свічках усіх пар/);
   telegram.press('Рейтинг');
   await pass(500);
   assert.match(telegram.last.text, /🏆 [^]+<b>Справжній ринок<\/b>\n1\. .+ – 5\d,\d%\n[^]+<b>OTC<\/b>\n1\. .+ – 5\d,\d%/);

@@ -1,6 +1,6 @@
 // Prices that the market remembers: support and resistance, round numbers, yesterday and last week, pivots, forks.
 
-import { both, crosses, each, rejects, turnsOf } from '../chart.js';
+import { both, crosses, each, rejects, roundStep, turnsOf } from '../chart.js';
 
 const HOUR = 3_600_000, WEEK = 7 * 24 * HOUR;
 const WEEK_BEGINS = (3 * 24 + 22) * HOUR; // Sunday 22:00 UTC, counted from the first Thursday of 1970
@@ -151,12 +151,6 @@ function lowestAt({ n, l }, period) {
     out[i] = best;
   }
   return out;
-}
-
-/** Distance between round numbers: 1 or 5 and zeros, as large as the price can go in some forty candles. */
-function roundStep(x, i) {
-  const reach = 40 * x.atr[i], power = 10 ** Math.floor(Math.log10(reach));
-  return reach >= 5 * power ? 5 * power : power;
 }
 
 /** The middle line of a pitchfork goes from the oldest of three turns to the point halfway between the other two. */

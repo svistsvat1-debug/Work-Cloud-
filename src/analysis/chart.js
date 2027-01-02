@@ -140,6 +140,12 @@ export function turnsOf({ structure: { swings } }) {
   };
 }
 
+/** Distance between round numbers: 1 or 5 and zeros, as large as the price can go in some forty candles. */
+export function roundStep(x, i) {
+  const reach = 40 * x.atr[i], power = 10 ** Math.floor(Math.log10(reach));
+  return reach >= 5 * power ? 5 * power : power;
+}
+
 /** Price of the line through two swings at candle i. */
 export const lineAt = (older, newer, i) => newer.price + (newer.price - older.price) / (newer.at - older.at) * (i - newer.at);
 

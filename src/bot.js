@@ -72,6 +72,7 @@ export class Bot {
       return spent + await this.clock.catchUp(limit - spent);
     });
     await this.#talk?.loaded();
+    if (this.#talk) await this.analyst.prepare(this.#talk.settings.minPayout);
     await this.#teacher.step();
   }
 

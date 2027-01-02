@@ -93,23 +93,18 @@ test('серії 1-2-4: яка ставка наступна, скільки с�
   assert.deepEqual([lost.step, lost.won, lost.lost, lost.profit.toFixed(2)], [0, 1, 1, '-6.80'], 'після третьої ставки серія закінчилась');
 });
 
-test('ставка в повідомленнях: перша – мовчки, друга й третя – з підказкою, після третього мінуса – все спочатку', () => {
+test('ставка в повідомленнях: після першого мінуса ×2, після другого ×4, після третього – все спочатку', () => {
   const asset = { name: 'EUR/USD', digits: 5 }, settings = { zone: 'Europe/Kyiv', chase: true };
   const signal = (step, payout, result) => ({ kind: 'boomerang', side: 1, t: NOON + 4000, closes: NOON + 304_000, payout, chance: 0.64, price: 1, closed: 1.1, result, details: { rule: 'hour', at: NOON, size: 2.84, row: 1, step } });
-  assert.equal(say.signalText(signal(0, 82), asset, settings), '🪃 <b>EUR/USD ⬆️ ВГОРУ</b>\n⏰ Тисни зараз, найпізніше о <b>14:01:00</b>\n⏱ <b>5 хвилин</b>\n💰 Виплата 82% (у нулі від 54,9%)\n🎯 Шанс <b>64%</b>\n🕯 Рівно о 14:00 закрилась свічка M3, у 2,8 раза більша за звичайну');
-  const stake = (...args) => say.signalText(signal(...args), asset, settings).split('\n')[6];
-  assert.equal(stake(1, 82), '🔁 Догін 1: якщо брав минулий Бумеранг, став ×2');
-  assert.equal(stake(2, 82), '🔁 Догін 2: якщо брав 2 минулі Бумеранги, став ×4');
-  assert.match(stake(2, 73), /став ×4\. За такої виплати плюс покриє не всі мінуси$/);
-  assert.equal(say.signalText(signal(1, 82), asset, { ...settings, chase: false }).split('\n').length, 6, 'хто не бере догонів, тому вони не заважають');
-  const after = (step, result, chase = true) => say.resultText(signal(step, 82, result), asset, { wins: 1, losses: 1 }, { chase }).split('\n')[2];
-  assert.equal(after(0, 'win'), undefined);
-  assert.match(after(0, 'loss'), /^🔁 Наступний Бумеранг – ставка ×2\./);
-  assert.match(after(1, 'loss'), /ставка ×4\./);
-  assert.match(after(1, 'tie'), /ставка ×2\./, 'ставку повернули – догін лишається той самий');
-  assert.match(after(2, 'loss'), /^🛑 Це вже 3-й мінус поспіль: таке буває раз на 1\d серій/);
-  assert.match(after(2, 'win'), /^🔁 Догін спрацював/);
-  assert.equal(after(0, 'loss', false), undefined);
+  assert.equal(say.signalText(signal(0, 82), asset, settings), '🪃 <b>EUR/USD</b> · 64%\n⬆️ <b>ВГОРУ</b>\n⏱ <b>5 хвилин</b>\n⏰ Відкрий зараз, до <b>14:01:00</b>', 'пара, напрямок, час – і нічого зайвого');
+  const after = (step, result, chase = true) => say.resultText(signal(step, 82, result), asset, { chase }).split('\n')[1];
+  assert.equal(say.resultText(signal(0, 82, 'win'), asset, { chase: true }), '✅ Плюс · EUR/USD ⬆️');
+  assert.equal(after(0, 'loss'), '🔁 Наступний Бумеранг – ставка ×2');
+  assert.equal(after(1, 'loss'), '🔁 Наступний Бумеранг – ставка ×4');
+  assert.equal(after(1, 'tie'), '🔁 Наступний Бумеранг – ставка ×2', 'ставку повернули – догін лишається той самий');
+  assert.equal(after(2, 'loss'), '🛑 Це вже 3-й мінус поспіль, далі знову звичайна ставка');
+  assert.equal(after(2, 'win'), undefined);
+  assert.equal(after(0, 'loss', false), undefined, 'хто не бере догонів, тому вони не заважають');
 });
 
 /** The price of a pair climbs by `height` in the three minutes before `at`, and then goes `back` as far as that in five minutes. */
@@ -141,39 +136,46 @@ test('сигнал приходить за кілька секунд після 
   assert.ok(!telegram.texts.some(isBoomerang), 'зарано');
   await run(HOUR_CANDLE + 5000);
   const text = telegram.texts.find(isBoomerang) ?? '';
-  assert.match(text, /^🪃 <b>GBPCHF ⬇️ ВНИЗ<\/b>\n⏰ Тисни зараз, найпізніше о <b>15:01:00<\/b>\n⏱ <b>5 хвилин<\/b>\n💰 Виплата 83% \(у нулі від 54,6%\)\n🎯 Шанс <b>6\d%<\/b>\n🕯 Рівно о 15:00 закрилась свічка M3, у \d+,\d раза більша за звичайну$/);
+  assert.match(text, /^🪃 <b>GBPCHF<\/b> · 6\d%\n⬇️ <b>ВНИЗ<\/b>\n⏱ <b>5 хвилин<\/b>\n⏰ Відкрий зараз, до <b>15:01:00<\/b>$/);
   const [signal] = bot.journal.open();
-  assert.ok(signal.t - HOUR_CANDLE < 15_000, `від закриття свічки минуло ${signal.t - HOUR_CANDLE} мс`);
-  assert.equal(telegram.pictures.length, 1, 'з графіком M3');
-  assert.match(telegram.pictures[0].caption, /^<b>M3<\/b>/);
+  assert.ok(signal.t - HOUR_CANDLE < 22_000, `від закриття свічки до входу минуло ${signal.t - HOUR_CANDLE} мс, із них 8 секунд – щоб відкрити угоду`);
+  assert.equal(telegram.pictures.length, 0, 'без графіка, поки власник не спитає');
   telegram.write('📈 Сигнал');
   await pass(3000);
   assert.match(telegram.last.text, /^☝️ Найкращий зараз – той, що я щойно прислав: 🪃 <b>GBPCHF ⬇️ ВНИЗ<\/b> на 5 хвилин\. Тисни до 15:01:00\.$/);
   telegram.press('🔍 Чому');
   await pass(500);
-  assert.match(telegram.last.text, /різко пішла вгору[^]+верталась \d{4} з \d{4} разів \(6\d,\d%\)/);
+  assert.match(telegram.last.text, /🕯 Рівно о 15:00 закрилась свічка M3, у \d+,\d раза більша за звичайну\.\n.+різко пішла вгору[^]+верталась \d{4} з \d{4} разів \(6\d,\d%\)[^]+💰 Виплата 83%: у нулі від 54,6%, тут 6\d%\./);
+  assert.match(telegram.pictures[0].caption, /^<b>M3<\/b>/, 'графік M3 – разом із поясненням');
   await run(HOUR_CANDLE + MINUTE + 5000);
-  assert.equal(telegram.texts.find(isBoomerang).split('\n')[1], '⌛️ Час входу, 15:00, минув. Тепер не відкривай.');
+  assert.equal(telegram.texts.find(isBoomerang).split('\n')[3], '⌛️ Час минув, не відкривай');
   await run(HOUR_CANDLE + 7 * MINUTE);
-  assert.match(telegram.last.text, /^✅ Плюс – GBPCHF ⬇️: [\d,]+ → [\d,]+\n🪃 За 30 днів: 1 з 1 у плюс \(100%\)/);
+  assert.equal(telegram.last.text, '✅ Плюс · GBPCHF ⬇️');
   assert.equal(telegram.texts.filter(isBoomerang).length, 1);
   telegram.write('📊 Статистика');
   await pass(500);
   assert.match(telegram.last.text, /🪃 Бумеранг: <b>1 з 1<\/b> у плюс \(100%\)\n.+\n {3}ставками 1-2-4: плюсом закрито 1 з 1 серій, підсумок \+0,8 ставки/);
 });
 
-test('після мінуса наступний сигнал підказує подвоєну ставку', async () => {
+test('після мінуса результат підказує подвоєну ставку на наступний сигнал', async () => {
   const broker = new FakeBroker({ pairs: PAIRS }), first = wave(HOUR_CANDLE, 0.05, -0.5), second = wave(HOUR_CANDLE + 12 * MINUTE, 0.2, 0.3);
   broker.shift = (t, symbol) => (symbol === 'GBPCHF' ? first(t) + second(t) + 0.004 * Math.max(0, (t - HOUR_CANDLE) / (3 * MINUTE)) : 0);
   const { telegram, cycle, run } = start(broker);
   await cycle();
   telegram.write('/start');
   await run(HOUR_CANDLE + 7 * MINUTE);
-  assert.match(telegram.last.text, /^❌ Мінус – GBPCHF[^]+\n🔁 Наступний Бумеранг – ставка ×2\./);
+  assert.match(telegram.last.text, /^❌ Мінус · GBPCHF .+\n🔁 Наступний Бумеранг – ставка ×2$/);
+  const result = [...telegram.messages].at(-1)[0];
+  telegram.press('🔍 Чому мінус');
+  await pass(500);
+  assert.match(telegram.last.text, /^❌ <b>GBPCHF ⬇️<\/b>, 15:00:09 → 15:05:09\nВхід [\d,]+, закриття [\d,]+\.\n\n[^]+ такий сигнал\.\nЗ однієї угоди висновків не роблю\.$/);
+  assert.equal(telegram.last.replyTo, result);
+  assert.equal(telegram.pictures.at(-1).replyTo, result, 'і графік із самою угодою');
   await run(HOUR_CANDLE + 13 * MINUTE);
-  const text = telegram.texts.filter(isBoomerang).at(-1);
-  assert.match(text, /свічок? M3 поспіль в один бік|свічки M3 поспіль в один бік/);
-  assert.match(text, /🔁 Догін 1: якщо брав минулий Бумеранг, став ×2$/);
+  assert.equal(telegram.texts.filter(isBoomerang).length, 2);
+  telegram.press('🔍 Чому');
+  await pass(500);
+  assert.match(telegram.last.text, /(свічок|свічки) M3 поспіль в один бік/);
 });
 
 const QUIET = {

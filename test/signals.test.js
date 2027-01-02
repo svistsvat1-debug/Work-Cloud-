@@ -45,15 +45,14 @@ test('сильний сигнал приходить сам, поверненн�
   const signal = [...telegram.messages].find(([, { text }]) => text.includes('🟢 <b>CHFJPY OTC'));
   assert.ok(signal, telegram.texts.join('\n---\n'));
   const [id, { text }] = signal;
-  assert.match(text, /⬇️ ВНИЗ/);
-  assert.match(text, /4 години/);
-  assert.match(text, /🎯 Шанс <b>70%<\/b>\n🧲 11,6 дня не поверталась до ринку: тут 1,100\d\d, там (0,99|1,00)\d\d\d$/); // four of the last 9.6 hours: a return comes with 42%, otherwise it is a coin
+  assert.equal(text, '🟢 <b>CHFJPY OTC</b> · 70%\n⬇️ <b>ВНИЗ</b>\n⏱ <b>4 години</b>'); // four of the last 9.6 hours: a return comes with 42%, otherwise it is a coin
+  assert.deepEqual(telegram.pictures, [], 'графік – лише на прохання');
   telegram.press('🔍 Чому');
   await pass(500);
-  assert.match(telegram.last.text, /^🔍 <b>CHFJPY OTC ⬇️<\/b>, 14:0\d\n\nПара вже 11,6 дня не поверталась до справжньої ціни[^]+Шанс, що стрибне назад за цей час, – 4\d%\. Якщо ні, угода 50 на 50\./);
+  assert.match(telegram.last.text, /^🔍 <b>CHFJPY OTC ⬇️<\/b>, 14:0\d\n\nПара вже 11,6 дня не поверталась до справжньої ціни: тут 1,100\d\d, на ринку (0,99|1,00)\d\d\d\.[^]+Шанс, що стрибне назад за цей час, – 4\d%\. Якщо ні, угода 50 на 50\.[^]+💰 Виплата \d\d%: у нулі від \d\d,\d%, тут 70%\./);
   assert.equal(telegram.last.replyTo, id);
   const sentAt = bot.journal.last(1)[0].t;
-  assert.deepEqual(telegram.pictures.map(({ replyTo }) => replyTo), [id], 'до сигналу – графік');
+  assert.deepEqual(telegram.pictures.map(({ replyTo }) => replyTo), [id], 'до розбору – графік');
   assert.match(telegram.pictures[0].caption, /<b>H1<\/b>\. Червоний пунктир – ціна входу, жовтий – ціна на справжньому ринку/);
 
   await run(returnsAt + 2 * MINUTE);
@@ -64,11 +63,10 @@ test('сильний сигнал приходить сам, поверненн�
   await run(sentAt + 4 * HOUR - MINUTE);
   assert.equal(telegram.last, note, 'доки угода відкрита, нових сигналів на цю пару немає');
   await run(sentAt + 4 * HOUR + 2 * MINUTE);
-  assert.match(telegram.last.text, /✅ Плюс – CHFJPY OTC ⬇️: 1,10\d* → /);
+  assert.equal(telegram.last.text, '✅ Плюс · CHFJPY OTC ⬇️');
   assert.equal(telegram.last.replyTo, id);
   assert.deepEqual(bot.journal.open(), []);
   assert.equal(bot.journal.stats('return').wins, 1);
-  assert.match(telegram.last.text, /\n🟢 За 30 днів: 1 з 1 у плюс \(100%\)\n🧠 Урок: до шансу таких сигналів тепер \+0,3%$/);
   assert.deepEqual(problems.filter(problem => !/повернення до ринкової|Урок за добу/.test(problem)), []);
 });
 
@@ -85,7 +83,10 @@ test('низька виплата: бот чекає на кращу й каже
   assert.match(telegram.last.text, /зараз ⬇️ CHFJPY OTC – 7\d%, виплата 55% – чекаю на кращу/);
   late.broker.setPayout('CHFJPY_otc', 88);
   await run(WEDNESDAY + 12 * MINUTE);
-  assert.match(telegram.texts.find(text => text.includes('🟢 <b>CHFJPY')) ?? '', /⬇️ ВНИЗ[^]+Виплата 88%/);
+  assert.match(telegram.texts.find(text => text.includes('🟢 <b>CHFJPY')) ?? '', /⬇️ <b>ВНИЗ<\/b>/);
+  telegram.press('🔍 Чому');
+  await pass(500);
+  assert.match(telegram.last.text, /Виплата 88%/);
 });
 
 test('сильні сигнали виграють значно рідше, ніж обіцяно: бот попереджає, але не щоразу', async () => {
@@ -206,12 +207,11 @@ test('кнопка «Сигнал» завжди відповідає, розб�
   const answer = telegram.last;
   assert.ok(/⚪️ <b>/.test(answer.text) || /не показує сетапу/.test(answer.text), answer.text);
   if (answer.text.includes('⚪️')) {
-    assert.match(answer.text, /^⚪️ <b>\w+ OTC (⬆️ ВГОРУ|⬇️ ВНИЗ)<\/b>\n⏱ <b>.+<\/b>, до \d\d:\d\d\n💰 Виплата 9\d% \(у нулі від 52,\d%\)\n🎲 Шанс ≈\d\d%, лише для демо\n🧩 Збіглося: \d+ сетап(|и|ів), тренд на \d з 5 таймфреймів\. Проти: \d+\n/);
-    assert.match(answer.text, /🟢 Сильний: пт, 08\.01, .+ CHFJPY OTC ⬇️ 60%$/);
+    assert.match(answer.text, /^⚪️ <b>\w+ OTC<\/b> · \d\d%\n(⬆️ <b>ВГОРУ|⬇️ <b>ВНИЗ)<\/b>\n⏱ <b>[\d\p{L} ]+<\/b>$/u);
     assert.equal(bot.journal.open().length, 1);
     telegram.press('🔍 Чому');
     await pass(500);
-    assert.match(telegram.last.text, /\n\nТренд: M1 .+\n<b>За: \d+<\/b>\n• M\d+ .+[^]+⏳ Чому .+: .+ зазвичай \d+–\d+ свіч/);
+    assert.match(telegram.last.text, /\n\nТренд: M1 .+\n<b>За: \d+<\/b>\n• M\d+ .+[^]+⏳ Чому .+: .+ зазвичай \d+–\d+ свіч[^]+💰 Виплата 9\d%: у нулі від 52,\d%, тут ≈\d\d%, лише для демо\./);
   }
   telegram.write('eur/usd');
   await pass(5000);
@@ -247,8 +247,11 @@ test('Telegram не приймає картинку: сигнал усе одн�
   telegram.write('/start');
   await pass(500);
   await cycle();
-  assert.ok(telegram.calls.includes('sendPhoto'));
   assert.ok(telegram.texts.some(text => text.includes('🟢 <b>CHFJPY OTC')));
+  telegram.press('🔍 Чому');
+  await pass(500);
+  assert.ok(telegram.calls.includes('sendPhoto'));
+  assert.ok(telegram.texts.some(text => text.includes('не поверталась до справжньої ціни')), 'розбір без графіка теж є');
   assert.equal(bot.journal.open().length, 1);
   assert.ok(!telegram.texts.some(text => text.includes('😕')));
   assert.ok(problems.some(problem => problem.includes('IMAGE_PROCESS_FAILED')));

@@ -99,13 +99,20 @@ function niceStep(range, lines) {
   return [1, 2, 5, 10].find(x => x * ten >= rough) * ten;
 }
 
+/** Where a moment is on the chart, in candles from the left edge. */
+function placeOf(moment, candles, step) {
+  const i = Math.max(0, candles.findLastIndex(({ t }) => t <= moment));
+  return i + Math.min(1, Math.max(0, (moment - candles[i].t) / step));
+}
+
 /**
  * @param {object} chart see Analyst.chart(): { periodS, candles, slow, slower, levels }
- * @param {{ title: string, digits: number, side?: 1 | -1, entry?: number, expiry?: number, real?: number | null, clock: (t: number) => string, day: (t: number) => string }} about
- *   expiry: seconds; real: the price of the same pair on the real market, for a return; clock and day: the time as the owner sees it
+ * @param {{ title: string, digits: number, side?: 1 | -1, entry?: number, expiry?: number, opened?: number | null, real?: number | null, clock: (t: number) => string, day: (t: number) => string }} about
+ *   expiry: seconds; opened: when the option was opened, null for right now; real: the price of the same pair on the real market, for a return;
+ *   clock and day: the time as the owner sees it
  * @returns {Promise<Uint8Array>} PNG
  */
-export function drawChart({ periodS, candles, slow, slower, levels }, { title, digits, side = 0, entry = null, expiry = 0, real = null, clock, day }) {
+export function drawChart({ periodS, candles, slow, slower, levels }, { title, digits, side = 0, entry = null, expiry = 0, opened = null, real = null, clock, day }) {
   const canvas = new Canvas(WIDTH, HEIGHT);
   const prices = [...candles.flatMap(({ h, l }) => [h, l]), ...[entry, real].filter(Number.isFinite)];
   const margin = (Math.max(...prices) - Math.min(...prices) || prices[0] * 1e-4) * 0.07;
@@ -115,13 +122,14 @@ export function drawChart({ periodS, candles, slow, slower, levels }, { title, d
   const room = (ARROW + 20) / (bottom - TOP); // the arrow must fit in between the entry and the edge
   if (side > 0) high = Math.max(high, (entry - room * low) / (1 - room));
   if (side < 0) low = Math.min(low, (entry - room * high) / (1 - room));
-  const ahead = side ? Math.min(AHEAD[1], Math.max(AHEAD[0], Math.ceil(expiry / periodS))) : 1;
+  const life = expiry / periodS, begins = opened === null ? candles.length : placeOf(opened, candles, periodS * 1000); // in candles
+  const ahead = side ? Math.min(AHEAD[1], Math.max(opened === null ? AHEAD[0] : 1, Math.ceil(begins + life - candles.length))) : 1;
   const step = (right - LEFT) / (candles.length + ahead), body = Math.max(2, Math.floor(step * 0.66));
   const x = i => LEFT + (i + 0.5) * step;
   const y = price => TOP + (high - price) / (high - low) * (bottom - TOP);
-  const now = LEFT + candles.length * step;
+  const width = Math.min(candles.length + ahead - begins, life) * step, from = LEFT + begins * step;
 
-  if (side) canvas.rect(now, TOP, Math.min(ahead, expiry / periodS) * step, bottom - TOP, 'future');
+  if (side) canvas.rect(from, TOP, width, bottom - TOP, 'future');
   const grid = niceStep(high - low, 6);
   const taken = [entry, real].filter(Number.isFinite).map(y); // their labels must not be written over
   for (let price = Math.ceil(low / grid) * grid; price < high; price += grid) {
@@ -155,7 +163,7 @@ export function drawChart({ periodS, candles, slow, slower, levels }, { title, d
   };
   if (Number.isFinite(real)) tag(real, 'real');
   if (Number.isFinite(entry)) tag(entry, side < 0 ? 'down' : side > 0 ? 'up' : 'text');
-  if (side) canvas.arrow(Math.min(right - 24, now + ahead * step / 2), y(entry) - side * 12, side, side > 0 ? 'up' : 'down');
+  if (side) canvas.arrow(Math.min(right - 24, opened === null ? from + ahead * step / 2 : from), y(entry) - side * 12, side, side > 0 ? 'up' : 'down');
   canvas.text(LEFT + 2, 18, title.toUpperCase(), 'text', 4);
   return canvas.png();
 }

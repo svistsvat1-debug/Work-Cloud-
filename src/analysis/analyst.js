@@ -14,6 +14,8 @@ import { PERIODS } from '../quotes/history.js';
 import * as boomerang from './boomerang.js';
 import { toSeries } from './series.js';
 import { Chart, strongestLevels } from './chart.js';
+import { readFrame } from './map.js';
+import { review, stepOf, wayOf } from './review.js';
 import { ANALYSED, FIRST, LOOK, examine, survey } from './technical.js';
 
 const MINUTE = 60_000;
@@ -30,6 +32,10 @@ const CANDLES_AT_ONCE = 450; // for a pair whose candles are not stored yet: mor
 const DRAWN = 80; // candles in a picture
 const TURBO = { expiries: [15, 30], pairs: 30 }; // so many of the best payouts are looked at: their quotes must be of this very second
 const AGREES = 0.004; // what one more confirmation is worth, in average profit: less than 1% of payout
+const [M1, M5, M15, H1, H4] = LOOK.usual;
+const REVIEWED = { short: [M1, M5, M15, H1], long: [M5, M15, H1, H4], until: 900 }; // where the reasons of a loss are looked for; until: seconds of a short option
+const WARM = 450; // candles before the opening
+const PREPARED = 120; // charts a minute that are looked at before anybody asks
 
 /** Signals with a measured advantage; the others are for practice. */
 export const isProven = kind => kind !== 'technical' && kind !== 'turbo';
@@ -174,8 +180,7 @@ export class Analyst {
   }
 
   /**
-   * Technical candidates among the pairs that are ready, the best first: money before all, then how much agrees and how
-   * such setups did in the signals of the bot itself.
+   * Technical candidates among the pairs that are ready, the best first: money before all, then how much agrees.
    * @param {{ minPayout?: number, from?: number, to?: number, limit?: number }} options from, to: how long the option may last, in seconds
    */
   async technical({ minPayout = 0, from = 60, to = Infinity, limit = Infinity } = {}) {
@@ -212,7 +217,7 @@ export class Analyst {
     // On an OTC pair a return may come during any option, so its direction counts for every kind of signal.
     const pull = asset.otc ? this.#returns.outlook(asset, expiry * 1000) : null;
     const chance = view.chance + (pull ? side * pull.direction * (pull.chance - 0.5) : 0);
-    return { kind, asset, expiry, side, chance, value: expectedValue(chance, asset.payout), trust: this.#experience.trust(asset, view), view };
+    return { kind, asset, expiry, side, chance, value: expectedValue(chance, asset.payout), view };
   }
 
   /** Everything about one pair: { asset, frozen, back, events, technical, trends }; what there is nothing to say about is null. */
@@ -250,29 +255,68 @@ export class Analyst {
     return examine(views.filter(Boolean), { now: this.#now(), expiries, market: asset.otc ? 'otc' : 'real', memory: this.#memory });
   }
 
+  /**
+   * Looks at the charts with a new candle, so that whoever asks for a signal does not have to wait for it: the longer candles
+   * first, because they stay true longer, and the best payouts first. What does not fit into this minute waits for the next one.
+   */
+  async prepare(minPayout) {
+    let left = PREPARED;
+    for (const frame of LOOK.usual.toReversed()) {
+      for (const asset of this.ready(minPayout)) {
+        if (this.#known(asset, frame)) continue;
+        if (!left--) return;
+        await this.#survey(asset, frame).catch(() => null); // a pair whose candles cannot be had is simply left out
+        await new Promise(resolve => setTimeout(resolve, 0)); // quotes and the owner come first
+      }
+    }
+  }
+
+  #known({ symbol }, { periodS }) {
+    const view = this.#surveys.get(`${symbol} ${periodS}`);
+    return view && this.#now() < view.t + 2000 * periodS ? view : null;
+  }
+
   /** Charts are looked at once per candle: until the next one closes, the answer is the same. */
   async #survey(asset, frame) {
-    const key = `${asset.symbol} ${frame.periodS}`, step = frame.periodS * 1000, known = this.#surveys.get(key);
-    if (known && this.#now() < known.t + 2 * step) return known;
+    const known = this.#known(asset, frame);
+    if (known) return known;
     const { closed } = await this.#candles(asset, frame.periodS);
     if (closed.length <= FIRST) return null;
     const view = survey(new Chart(toSeries(closed)), frame);
-    this.#surveys.set(key, view);
+    this.#surveys.set(`${asset.symbol} ${frame.periodS}`, view);
     return view;
   }
 
   #candles({ symbol }, periodS) { return this.#recorder.candles(symbol, periodS, Math.min(CANDLES, this.#recorder.atHand(symbol, periodS) || CANDLES_AT_ONCE)); }
 
-  /** What a picture of the chart needs: the last candles with the unfinished one, the averages that make the trend, the strongest levels. */
-  async chart(asset, periodS) {
+  /** Why a closed option was lost: what the price, the structure, the zones and the levels did, see review(). */
+  async review(signal) {
+    const { symbol, side, t, closes } = signal, length = closes - t, asset = this.#feed.assets.get(symbol);
+    const until = Math.min(this.#now() - 2000, closes + length), frames = length <= REVIEWED.until * 1000 ? REVIEWED.short : REVIEWED.long, steps = frames.map(({ periodS }) => periodS * 1000);
+    const charts = await Promise.all(frames.map(async ({ periodS }, i) => (await this.#recorder.candles(symbol, periodS, WARM + Math.ceil((this.#now() - t) / steps[i]))).closed));
+    const seen = (i, moment) => charts[i].filter(candle => candle.t + steps[i] <= moment);
+    const breaks = frames.slice(0, 2).flatMap(({ name }, i) => {
+      const { t: times, structure: { bos, choch } } = new Chart(toSeries(seen(i, closes)));
+      return [...times].flatMap((at, k) => (at + steps[i] > t && (bos[k] === -side || choch[k] === -side) ? [{ name, at: at + steps[i], turned: choch[k] === -side }] : []));
+    });
+    const ticks = stepOf(signal) < steps[0] ? await this.#recorder.ticks(symbol, t, until) : null;
+    return review(signal, {
+      way: ticks ? wayOf(ticks, t, until) : charts[0].filter(candle => candle.t >= t && candle.t + steps[0] <= until),
+      frames: frames.map((frame, i) => readFrame(new Chart(toSeries(seen(i, t))), frame)), breaks,
+      minutes: seen(0, closes).filter(candle => candle.t + steps[0] > t), releases: asset.otc ? [] : this.#clock.releases(t - MINUTE, closes),
+    });
+  }
+
+  /** What a picture of the chart needs: the last candles before `until` with the unfinished one, the averages that make the trend, the strongest levels. */
+  async chart(asset, periodS, until = Infinity) {
     const { closed, forming } = await this.#candles(asset, periodS);
-    const candles = forming ? [...closed, forming] : closed, x = new Chart(toSeries(candles));
+    const candles = (forming ? [...closed, forming] : closed).filter(({ t }) => t < until), x = new Chart(toSeries(candles));
     return { periodS, candles: candles.slice(-DRAWN), slow: x.ema(50).slice(-DRAWN), slower: x.ema(200).slice(-DRAWN), levels: strongestLevels(x) };
   }
 }
 
-/** Money first; what agrees on the charts and what the bot has lived through decide between almost equal ones. */
-const rank = ({ value, view, trust }) => value + AGREES * view.points + trust;
+/** Money first; what agrees on the charts decides between almost equal ones. */
+const rank = ({ value, view }) => value + AGREES * view.points;
 
 /** Share of wins a pair needs to break even, for the texts. */
 export const breakEven = asset => breakEvenWinRate(asset.payout);

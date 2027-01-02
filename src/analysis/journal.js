@@ -2,6 +2,7 @@
 
 const MINUTE = 60_000;
 const DAY = 86_400_000;
+const SETTLED = 2000; // after a moment: by then all of its ticks have come
 /** The owner doubles the stake after a loss, but not for ever: 1, 2, 4, and then a new row begins. */
 export const STAKES = 3;
 
@@ -19,7 +20,7 @@ export class Journal {
 
   /**
    * Writes a signal down and returns it with its number.
-   * @param {object} signal at: when the option is to be opened, if not now; its price is found out afterwards
+   * @param {object} signal at: when the option is to be opened, if not now; price: of that moment, otherwise it is found out afterwards
    */
   add({ kind, asset, side, expiry, chance, at = this.#now(), price = null, details = {} }) {
     const t = at, closes = t + expiry * 1000;
@@ -38,16 +39,18 @@ export class Journal {
   /** Signals still waiting for their result, the oldest first. */
   open() { return [...this.#sql.exec('SELECT * FROM signals WHERE result IS NULL ORDER BY closes')].map(read); }
 
+  /** Lost signals since a moment, the newest first. */
+  losses(since = this.#now() - 30 * DAY) { return [...this.#sql.exec("SELECT * FROM signals WHERE result = 'loss' AND closes >= ? ORDER BY closes DESC", since)].map(read); }
+
   last(count) { return [...this.#sql.exec('SELECT * FROM signals ORDER BY id DESC LIMIT ?', count)].map(read); }
 
-  /** Finds out how the options that have ended came out, from our own ticks. Returns those settled now. */
+  /** Finds out at what price the options were opened and how those that have ended came out, from our own ticks. Returns those settled now. */
   async settle() {
     const settled = [];
     for (const signal of this.open()) {
-      const late = this.#now() - signal.closes;
-      if (late < 2000) break;
+      const late = this.#now() - signal.closes, price = signal.price ?? await this.#opened(signal);
+      if (late < SETTLED) continue;
       const closed = await this.#priceAt(signal.symbol, signal.closes).catch(() => null);
-      const price = signal.price ?? await this.#priceAt(signal.symbol, signal.t).catch(() => null);
       const known = closed !== null && price !== null;
       if (!known && late < 60 * MINUTE) continue; // the quotes may still come
       const move = known ? Math.sign(closed - price) * signal.side : null;
@@ -56,6 +59,13 @@ export class Journal {
       settled.push({ ...signal, result, price, closed });
     }
     return settled;
+  }
+
+  async #opened({ id, symbol, t }) {
+    if (this.#now() - t < SETTLED) return null;
+    const price = await this.#priceAt(symbol, t).catch(() => null);
+    if (price !== null) this.#sql.exec('UPDATE signals SET price = ? WHERE id = ?', price, id);
+    return price;
   }
 
   /** The last price at a moment of the past. */
