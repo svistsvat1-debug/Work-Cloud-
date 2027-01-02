@@ -101,8 +101,9 @@ export class CandleBook {
 
   async #minutes(symbol, start, until) {
     const window = await this.#window(symbol, PERIODS.m1, start);
-    const ticks = await this.#recorder.ticks(symbol, window.until, until);
-    return [...window.candles.filter(candle => candle.t >= start), ...inOneRow(buildCandles(ticks, MINUTE, { from: window.until, until }))];
+    const from = Math.max(start, window.until); // `start` is later when a longer window has been renewed since the minutes were
+    const ticks = await this.#recorder.ticks(symbol, from, until);
+    return [...window.candles.filter(candle => candle.t >= start), ...inOneRow(buildCandles(ticks, MINUTE, { from, until }))];
   }
 
   /** The part that our record of ticks does not cover yet comes from the broker. */

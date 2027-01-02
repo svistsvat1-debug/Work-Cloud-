@@ -2,10 +2,10 @@
 
 import { afterEach, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { depthOf } from '../src/quotes/book.js';
+import { CandleBook, depthOf } from '../src/quotes/book.js';
 import { PERIODS } from '../src/quotes/history.js';
 import { assertLastCandles, startBot } from './bot.js';
-import { FakeBroker, START, during, startClock } from './fake-broker.js';
+import { FakeBroker, START, during, pass, startClock } from './fake-broker.js';
 
 const SECOND = 1000, MINUTE = 60 * SECOND;
 const PAIRS = { EURUSD_otc: 92, TNDUSD_otc: 40 }; // one is refreshed every minute, the other only recorded
@@ -47,4 +47,18 @@ test('перша ж просьба про свічки нової пари ви�
   const bot = startBot(broker);
   await during(bot.feed.start());
   for (const periodS of Object.values(PERIODS).toReversed()) await assertLastCandles(bot, broker, 'EURUSD_otc', periodS, 300);
+});
+
+test('довгі свічки оновлено раніше за хвилинні: остання не повторюється', async () => {
+  mock.timers.reset();
+  startClock(Date.UTC(2027, 0, 1, 22, 9, 50)); // the broker's day ended ten minutes ago, its candle is about to be published
+  const broker = new FakeBroker({ pairs: PAIRS });
+  const { feed, archive, recorder } = startBot(broker);
+  await during(feed.start());
+  const book = new CandleBook({ feed, archive, recorder });
+  await during(book.load(['EURUSD_otc'], 1000, 300));
+  await pass(20 * SECOND);
+  await during(feed.refresh('EURUSD_otc'));
+  assert.equal(await during(book.load(['EURUSD_otc'], 1000, 300, [PERIODS.d1])), 1, 'оновилася лише денна');
+  await assertLastCandles({ recorder: { candles: (...what) => book.last(...what) } }, broker, 'EURUSD_otc', PERIODS.d1, 300);
 });
