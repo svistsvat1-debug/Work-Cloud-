@@ -1,0 +1,28 @@
+name: Telegram autopost
+on:
+  schedule: # UTC, за 20 хв до 12/16/19 Києва; пари для літнього і зимового часу
+    - cron: "40 8 * * *"
+    - cron: "40 9 * * *"
+    - cron: "40 12 * * *"
+    - cron: "40 13 * * *"
+    - cron: "40 15 * * *"
+    - cron: "40 16 * * *"
+  workflow_dispatch:
+    inputs:
+      slot: {description: "Який пост", type: choice, options: ["12", "16", "19"]}
+      dry_run: {description: "1 = лише показати, 0 = опублікувати", type: choice, options: ["1", "0"]}
+permissions:
+  contents: read
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 docs/telegram-klub-sviata/autopost/autopost.py
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          SLOT: ${{ inputs.slot }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHANNEL: ${{ secrets.TELEGRAM_CHANNEL }}
