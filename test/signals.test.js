@@ -120,7 +120,7 @@ test('кнопки: час, налаштування, правила; вибір
   assert.match(JSON.stringify(telegram.last.buttons), /Лондон, 12:0/);
   await press('Автосигнали: увімкнено');
   assert.match(JSON.stringify(telegram.last.buttons), /Автосигнали: вимкнено/);
-  await press('Сильний сигнал – від 60%');
+  await press('Сильні – від 60%, ≈16 на тиждень');
   assert.match(JSON.stringify(telegram.last.buttons), /від 65%/);
 
   await say('📚 Правила');

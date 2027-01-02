@@ -15,9 +15,12 @@ export class Journal {
     sql.exec('CREATE INDEX IF NOT EXISTS open_signals ON signals (closes) WHERE result IS NULL');
   }
 
-  /** Writes a signal down and returns it with its number. */
-  add({ kind, asset, side, expiry, chance, price, details = {} }) {
-    const t = this.#now(), closes = t + expiry * 1000;
+  /**
+   * Writes a signal down and returns it with its number.
+   * @param {object} signal at: when the option is to be opened, if not now; its price is found out afterwards
+   */
+  add({ kind, asset, side, expiry, chance, at = this.#now(), price = null, details = {} }) {
+    const t = at, closes = t + expiry * 1000;
     const [{ id }] = this.#sql.exec('INSERT INTO signals (t, closes, symbol, kind, side, price, payout, chance, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
       t, closes, asset.symbol, kind, side, price, asset.payout, chance, JSON.stringify(details));
     return this.get(id);
@@ -42,11 +45,13 @@ export class Journal {
       const late = this.#now() - signal.closes;
       if (late < 2000) break;
       const closed = await this.#priceAt(signal.symbol, signal.closes).catch(() => null);
-      if (closed === null && late < 60 * MINUTE) continue; // the quotes may still come
-      const move = closed === null ? null : Math.sign(closed - signal.price) * signal.side;
+      const price = signal.price ?? await this.#priceAt(signal.symbol, signal.t).catch(() => null);
+      const known = closed !== null && price !== null;
+      if (!known && late < 60 * MINUTE) continue; // the quotes may still come
+      const move = known ? Math.sign(closed - price) * signal.side : null;
       const result = move === null ? 'unknown' : move > 0 ? 'win' : move < 0 ? 'loss' : 'tie';
-      this.#sql.exec('UPDATE signals SET result = ?, closed = ? WHERE id = ?', result, closed, signal.id);
-      settled.push({ ...signal, result, closed });
+      this.#sql.exec('UPDATE signals SET result = ?, price = ?, closed = ? WHERE id = ?', result, price, closed, signal.id);
+      settled.push({ ...signal, result, price, closed });
     }
     return settled;
   }

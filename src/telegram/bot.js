@@ -10,7 +10,9 @@ import * as say from './texts.js';
 
 const MINUTE = 60_000;
 const DAY = 86_400_000;
-const WORTH = 0.02; // a return is offered from an average profit of 2% of the stake; less is not worth the risk
+const WORTH = 0.02; // a strong signal is offered from an average profit of 2% of the stake; less is not worth the risk
+const AHEAD = [2 * MINUTE, 5.5 * MINUTE]; // an event of the clock is announced that long before it: time to open the terminal
+const SOON = 20 * MINUTE; // a strong event so near is a better answer than a technical signal
 const SHORTLIST = 6; // technical candidates that Gemini chooses from
 const SILENT_AFTER = 15 * MINUTE; // quotes may be missing that long before the owner is told
 const AT_ONCE = 5; // automatic signals in one minute
@@ -65,7 +67,10 @@ export class SignalBot {
     if (!this.#owner) return;
     for (const signal of settled) await this.#tellResult(signal);
     await this.#tellReturns();
-    if (this.#settings.auto) await this.#tellStrong();
+    if (this.#settings.auto) {
+      await this.#tellEvent();
+      await this.#tellStrong();
+    }
     await this.#goodMorning();
   }
 
@@ -109,12 +114,29 @@ export class SignalBot {
     }
   }
 
+  /** An event of the clock is announced a few minutes early, with the exact time to open the option. */
+  async #tellEvent() {
+    const event = this.#nextEvent(...AHEAD);
+    if (!event) return;
+    const signal = this.#writeDown(event);
+    const message = await this.#tell(say.signalText(signal, event.asset, { ...this.#settings, now: this.#now() }), { silent: this.#isQuiet() });
+    this.#journal.note(signal.id, { message });
+    await this.#addOpinion(signal, event, message);
+  }
+
+  /** The nearest event that is worth a stake at the payouts of this minute and has not been announced yet. */
+  #nextEvent(from, to) {
+    const now = this.#now(), { minChance } = this.#settings;
+    const announced = new Set(this.#journal.open().filter(({ kind }) => kind === 'clock').map(({ t }) => t));
+    return this.#analyst.events(now + from, now + to).find(({ at, chance, value }) => chance >= minChance && value >= WORTH && !announced.has(at)) ?? null;
+  }
+
   /** The signal is already there; the opinion of Gemini is added to it when it comes. */
   async #addOpinion(signal, candidate, message) {
     const opinion = await this.#opinion([candidate]);
     if (!opinion) return;
     this.#journal.note(signal.id, { opinion });
-    await this.#telegram.edit(this.#owner.chat, message, say.signalText(signal, candidate.asset, { ...this.#settings, opinion }));
+    await this.#telegram.edit(this.#owner.chat, message, say.signalText(signal, candidate.asset, { ...this.#settings, now: this.#now(), opinion }));
   }
 
   async #tellResult(signal) {
@@ -219,7 +241,7 @@ export class SignalBot {
       const pairs = this.#analyst.ready(this.#settings.minPayout).length, early = !this.#analyst.ready().length;
       const search = early ? '⏳ Я щойно запустився й завантажую свічки. Сигнал пришлю сам – за хвилину чи дві.' : `🔎 Перевіряю ${pairs} ${say.plural(pairs, 'пару', 'пари', 'пар')} на п’яти таймфреймах…`;
       if (message) await this.#telegram.edit(chat, message, search); else message = await this.#telegram.send(chat, search);
-      const found = await this.#findReturn() ?? (early ? null : await this.#findSetup(text => this.#telegram.edit(chat, message, text)));
+      const found = await this.#findStrong() ?? (early ? null : await this.#findSetup(text => this.#telegram.edit(chat, message, text)));
       if (!found) {
         if (early) { this.#waiting = { chat, message }; return; }
         return await this.#telegram.edit(chat, message, 'Зараз жодна пара з потрібною виплатою не показує сетапу. Спробуй за кілька хвилин.', [[['🔁 Ще раз', 'signal'], ['📅 Розклад', 'plan']]]);
@@ -227,15 +249,21 @@ export class SignalBot {
       const { candidate, opinion } = found;
       const signal = this.#writeDown(candidate, { message, ...(opinion ? { opinion } : {}) });
       const next = candidate.kind === 'technical' ? this.#nextStrong()[0] : null;
-      const show = thought => this.#telegram.edit(chat, message, say.signalText(signal, candidate.asset, { ...this.#settings, opinion: thought, next }), [[['🔁 Інший сигнал', 'signal'], ['📅 Розклад', 'plan']]]);
+      const show = thought => this.#telegram.edit(chat, message, say.signalText(signal, candidate.asset, { ...this.#settings, now: this.#now(), opinion: thought, next }), [[['🔁 Інший сигнал', 'signal'], ['📅 Розклад', 'plan']]]);
       await show(opinion);
-      if (candidate.kind === 'return') {
+      if (candidate.kind !== 'technical') {
         const thought = await this.#opinion([candidate]);
         if (thought) { this.#journal.note(signal.id, { opinion: thought }); await show(thought); }
       }
     } finally {
       this.#busy = false;
     }
+  }
+
+  /** A return that is due now, or an event of the clock that is about to come. */
+  async #findStrong() {
+    const event = this.#nextEvent(MINUTE, SOON);
+    return event ? { candidate: event } : this.#findReturn();
   }
 
   async #findReturn() {
@@ -272,6 +300,11 @@ export class SignalBot {
 
   #writeDown(candidate, extra = {}) {
     const { kind, asset, view } = candidate;
+    if (kind === 'clock') { // it opens later, so its price is not known yet
+      const others = candidate.others.map(other => ({ name: other.asset.name, side: other.side, chance: other.chance }));
+      const { wins, losses, freshWins, freshLosses, note } = view;
+      return this.#journal.add({ ...candidate, details: { wins, losses, freshWins, freshLosses, note, others, ...extra } });
+    }
     const details = kind === 'return'
       ? { last: view.last, until: view.until, back: view.back, target: view.target, real: view.real, price: view.price, early: candidate.early }
       : { trends: view.trends, agree: view.agree, against: view.against };
@@ -299,7 +332,7 @@ export class SignalBot {
       'найкращі повернення зараз': this.#analyst.returns().slice(0, 5).map(describe),
       'найближчі сильні моменти': this.#nextStrong().slice(0, 8).map(({ asset, at, chance, side }) => ({ пара: asset.name, коли: `${say.date(at, zone)}, ${say.clock(at, zone)}`, ймовірність: say.percent(chance), напрямок: side > 0 ? 'вгору' : 'вниз' })),
       'відкриті сигнали': this.#journal.open().map(signal => ({ пара: this.#asset(signal).name, напрямок: signal.side > 0 ? 'вгору' : 'вниз', 'ціна входу': signal.price, закриття: say.clock(signal.closes, zone) })),
-      'статистика сильних': this.#journal.stats('return'), 'статистика технічних': this.#journal.stats('technical'),
+      'статистика повернень': this.#journal.stats('return'), 'статистика рухів за годинником': this.#journal.stats('clock'), 'статистика технічних': this.#journal.stats('technical'),
     };
     const answer = await this.#advisor.answer(text, context).catch(error => `Gemini зараз не відповідає: ${error.message}`);
     await this.#telegram.edit(chat, message, `🤖 ${escape(answer)}`);
@@ -315,7 +348,7 @@ export class SignalBot {
 
   #stats() {
     return say.statsText({
-      strong: this.#journal.stats('return'), technical: this.#journal.stats('technical'), open: this.#journal.open().length,
+      returns: this.#journal.stats('return'), events: this.#journal.stats('clock'), technical: this.#journal.stats('technical'), open: this.#journal.open().length,
       lessons: { signals: this.#memory.size(), until: this.#memory.learnedUntil }, health: this.#returns.health(), zone: this.#settings.zone,
     });
   }

@@ -1,7 +1,9 @@
 // Looks over the whole market and says which option is the best one right now.
 //
-// Two kinds of candidates, and they are never mixed up:
-//  - `return`: an OTC pair is due to jump back to the real price (see sync.js). The only advantage proven on history;
+// Three kinds of candidates, and they are never mixed up. Two have an advantage proven on days they had not seen:
+//  - `return`: an OTC pair is due to jump back to the real price (see sync.js);
+//  - `clock`: a real pair goes the same way at the same minute of most trading days (see clock.js).
+// The third has none:
 //  - `technical`: classic setups on several timeframes. On OTC quotes they win as often as a coin does.
 
 import { breakEvenWinRate } from '../po/market.js';
@@ -27,12 +29,13 @@ function isEarly({ chance, value, expiry, asset, view }) {
 }
 
 export class Analyst {
-  #feed; #recorder; #returns; #memory; #now;
+  #feed; #recorder; #returns; #clock; #memory; #now;
 
-  constructor({ feed, recorder, returns, memory, now = Date.now }) {
+  constructor({ feed, recorder, returns, clock, memory, now = Date.now }) {
     this.#feed = feed;
     this.#recorder = recorder;
     this.#returns = returns;
+    this.#clock = clock;
     this.#memory = memory;
     this.#now = now;
   }
@@ -77,20 +80,35 @@ export class Analyst {
   }
 
   /**
-   * The next strong moments: for every pair, when its chance reaches `minChance` if it does not return before.
-   * The payout of that time nobody knows; `early` tells whether the present one is worth taking, see returns().
-   * @returns {{ asset: object, at: number, chance: number, side: number, early: boolean }[]} in order of time
+   * The best option at every event of the clock between two moments, in order of time. `at`: when to open it. Until then
+   * payouts change, so events that are still far away (`soon` is false) are chosen by their chance alone.
+   */
+  events(from, to, { soon = true } = {}) {
+    return this.#clock.moments(from, to).flatMap(({ at, minutes, note, pairs }) => {
+      const options = pairs.map(pair => ({ pair, asset: this.#feed.assets.get(pair.symbol) }))
+        .filter(({ asset }) => asset?.expiries.includes(minutes * 60) && (!soon || asset.active))
+        .map(({ pair, asset }) => ({ kind: 'clock', asset, at, expiry: minutes * 60, side: pair.side, chance: pair.chance, value: expectedValue(pair.chance, asset.payout), view: { ...pair, note } }))
+        .sort((a, b) => (soon ? b.value - a.value : b.chance - a.chance));
+      return options.length ? [{ ...options[0], others: options.slice(1).map(({ asset, side, chance }) => ({ asset, side, chance })) }] : [];
+    });
+  }
+
+  /**
+   * The next strong moments in order of time: the events of the clock, and for every OTC pair the time when its chance
+   * reaches `minChance` if it does not return before. The payout of that time nobody knows; `early` tells whether the
+   * present one is worth taking, see returns().
+   * @returns {{ kind: string, asset: object, at: number, expiry: number, chance: number, side: number, early?: boolean }[]}
    */
   plan({ minChance, hours = 96 }) {
-    const now = Math.ceil(this.#now() / (30 * MINUTE)) * 30 * MINUTE;
-    const found = [];
+    const now = this.#now(), start = Math.ceil(now / (30 * MINUTE)) * 30 * MINUTE;
+    const found = this.events(now, now + hours * HOUR, { soon: false }).filter(({ chance }) => chance >= minChance);
     for (const asset of this.#feed.active()) {
       if (!asset.otc) continue;
-      for (let at = now; at < now + hours * HOUR; at += 30 * MINUTE) {
+      for (let at = start; at < start + hours * HOUR; at += 30 * MINUTE) {
         const option = this.#bestReturn(asset, at);
         if (!option) break;
         if (option.chance < minChance) continue;
-        found.push({ asset, at, chance: option.chance, side: option.side, early: option.early });
+        found.push({ ...option, at });
         break;
       }
     }

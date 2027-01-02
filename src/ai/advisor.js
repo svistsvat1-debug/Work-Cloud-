@@ -76,6 +76,12 @@ export function describe({ kind, asset, expiry, side, chance, view }) {
       'шанс повернення за час угоди, %': percent(view.back), 'ціна зараз': view.price, 'ціна, до якої має стрибнути': view.target,
     };
   }
+  if (kind === 'clock') {
+    return {
+      ...common, тип: 'щоденний рух за годинником', 'скільки днів за весь час так і було / ні': [view.wins, view.losses],
+      'за останні 60 торгових днів так / ні': [view.freshWins, view.freshLosses], ...(view.note ? { пояснення: view.note } : {}),
+    };
+  }
   const setup = ({ id, frame, side: direction, wins, losses, freshWins, freshLosses }) => ({
     сетап: SETUP_RULES[id].name, таймфрейм: frame, напрямок: way(direction), 'на цій парі виграв/програв': [wins, losses], 'з них за 2 дні': [freshWins, freshLosses],
   });

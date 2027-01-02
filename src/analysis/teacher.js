@@ -7,7 +7,7 @@ import { FRAMES, learn } from './technical.js';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-const LESSON_HOUR = 21; // UTC: the real markets are closing, the OTC pairs are as calm as ever
+const LESSON_HOUR = 20; // UTC: the last hour when the real pairs are still open and can be studied too
 const PAIRS_AT_ONCE = 6;
 const CANDLES = 1000; // before the lesson's own day, so that every setup sees the history it needs
 
