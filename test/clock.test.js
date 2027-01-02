@@ -94,7 +94,7 @@ function start(broker, timetable) {
   };
   return { bot, telegram, cycle, run, problems };
 }
-const isSignal = text => text.includes('⏰ Відкрий рівно'); // the greeting has a green mark too
+const isSignal = text => text.includes('⏰ Натисни з'); // the greeting has a green mark too
 
 test('про подію бот попереджає за п’ять хвилин, з найкращою парою, а потім каже результат', async () => {
   const broker = new FakeBroker({ pairs: { USDCHF: 60, CHFJPY: 85, EURUSD_otc: 90 } });
@@ -107,17 +107,20 @@ test('про подію бот попереджає за п’ять хвили�
   await run(EVENT - 4 * MINUTE);
   const text = telegram.texts.find(isSignal) ?? '';
   assert.match(text, /CHFJPY ⬇️ ВНИЗ/, 'обидві пари майже однаково надійні, але тут виплата значно вища');
-  assert.match(text, /Відкрий рівно о <b>14:10:00<\/b> – за 5 хвилин/); // Kyiv
-  assert.match(text, /2 хвилини<\/b>, до 14:12/);
-  assert.match(text, /Щодня в будні о цій порі пара найчастіше йде вниз: так було 4\d\d з 602 разів, за останні 60 – 4\d з 60\. Банки фіксують курс\./);
-  assert.match(text, /так само ходять: USDCHF ⬆️/);
+  assert.match(text, /⏰ Натисни з <b>14:10:00<\/b> до 14:10:20 \(за 5 хвилин\)\n🏁 Закриття о <b>14:12<\/b> \(немає вибору години – тривалість 2 хвилини\)\n💰 Виплата 85% /); // Kyiv
+  assert.match(text, /🎯 Шанс <b>[67]\d%<\/b>\n🕑 Щодня в будні в цю хвилину: 4\d\d з 602 разів$/);
+  telegram.press('🔍 Чому');
+  await pass(500);
+  assert.match(telegram.last.text, /Щодня в будні о цій порі пара найчастіше йде вниз: так було 4\d\d з 602 разів, за останні 60 – 4\d з 60\. Банки фіксують курс\./);
+  assert.match(telegram.last.text, /так само ходять: USDCHF ⬆️[^]+обери закриття о 14:12[^]+тривалість – 2 хвилини – і натисни рівно о 14:10:00/);
   const now = () => telegram.texts.find(said => said.includes('CHFJPY ⬇️ ВНИЗ')).split('\n')[1];
   await run(EVENT - MINUTE + 5000);
-  assert.equal(now(), '⏰ Відкрий рівно о <b>14:10:00</b> – за 1 хвилину', 'відлік іде в тому самому повідомленні');
+  assert.equal(now(), '⏰ Натисни з <b>14:10:00</b> до 14:10:20 (за 1 хвилину)', 'відлік іде в тому самому повідомленні');
   await run(EVENT + 5000);
-  assert.equal(now(), '⏰ Відкривай зараз, найпізніше о <b>14:10:15</b>', 'рух за годинником пробачає кілька секунд');
+  assert.equal(now(), '⏰ Тисни зараз, найпізніше о <b>14:10:20</b>', 'рух за годинником пробачає кілька секунд');
+  assert.match(JSON.stringify(telegram.messages.get([...telegram.messages].find(([, { text: said }]) => said.includes('CHFJPY ⬇️ ВНИЗ'))[0]).buttons), /Чому/, 'кнопка лишається й після відліку');
   await run(EVENT + 4 * MINUTE);
-  assert.equal(now(), '⌛️ Час входу, 14:10:00, минув. Тепер не відкривай.');
+  assert.equal(now(), '⌛️ Час входу, 14:10, минув. Тепер не відкривай.');
   assert.equal(telegram.texts.filter(said => said.includes('🟢 <b>CHFJPY')).length, 1, 'одна подія – один сигнал');
   assert.match(telegram.last.text, /✅ Плюс – CHFJPY ⬇️/);
   assert.equal(bot.journal.stats('clock').wins, 1);
@@ -138,7 +141,7 @@ test('подія раз на тиждень: свій день, свій роз�
   assert.match(telegram.last.text, /<b>Щосереди<\/b>\n14:10 ⬆️ USDCHF, 2 хвилини – 7\d%/);
   assert.doesNotMatch(telegram.last.text, /Щодня/);
   await run(EVENT - 4 * MINUTE);
-  assert.match(telegram.texts.find(isSignal), /Щосереди о цій порі пара найчастіше йде вгору: так було 70 з 78 разів/);
+  assert.match(telegram.texts.find(isSignal), /Щосереди в цю хвилину: 70 з 78 разів/);
 });
 
 test('дні розрахунків у Японії: 5, 10, 15, 20, 25 число й кінець місяця, а якщо вихідний – робочий день перед ними', async () => {
@@ -184,14 +187,21 @@ test('новина: угода вниз за хвилину до неї, уго�
   assert.ok(!telegram.texts.some(isSignal), 'зарано');
   await run(NEWS_AT - 5.5 * MINUTE);
   const [before, after] = telegram.texts.filter(isSignal); // both at once
-  assert.match(before, /🟢 <b>EURCHF ⬇️ ВНИЗ<\/b>\n⏰ Відкрий рівно о <b>14:11:00<\/b> – за 5 хвилин\n⏱ <b>1 хвилина<\/b>, до 14:12/);
-  assert.match(before, /📰 О 14:12 вийде: рішення банку; звіт банку\.\nВ останню хвилину перед такими новинами.+: так було \d\d з \d\d разів\. Якщо натиснути на 5 секунд пізніше – \d\d з \d\d\./);
-  assert.match(before, /постав 14:12:00/);
-  assert.match(after, /🟢 <b>AUDCHF ⬆️ ВГОРУ<\/b>\n⏰ Відкрий рівно о <b>14:12:00<\/b> – за 6 хвилин/);
+  assert.match(before, /🟢 <b>EURCHF ⬇️ ВНИЗ<\/b>\n⏰ Натисни з <b>14:11:00<\/b> до 14:11:40 \(за 5 хвилин\)\n🏁 Закриття о <b>14:12<\/b> \(немає вибору години – тривалість 1 хвилина, рівно о 14:11:00\)/);
+  assert.match(before, /📰 Перед новиною о 14:12 \(рішення банку; звіт банку\): \d\d з \d\d разів$/);
+  assert.match(after, /🟢 <b>AUDCHF ⬆️ ВГОРУ<\/b>\n⏰ Натисни з <b>14:12:00<\/b> до 14:12:05 \(за 6 хвилин\)/);
+  assert.match(after, /📰 Після новини о 14:12 /);
+  telegram.press('🔍 Чому'); // of the last message, the one about the minute after the news
+  await pass(500);
+  assert.match(telegram.last.text, /📰 О 14:12 вийде: рішення банку; звіт банку\.\nЩойно новина вийшла.+: так було \d\d з \d\d разів, а якщо запізнитися на 5 секунд – \d\d з \d\d\./);
   await run(NEWS_AT - MINUTE + 5000);
   assert.deepEqual(telegram.texts.filter(text => /(EURCHF|AUDCHF) .. (ВНИЗ|ВГОРУ)/.test(text)).map(text => text.split('\n')[1]), [
-    '⌛️ Час входу, 14:11:00, минув. Тепер не відкривай.', '⏰ Відкрий рівно о <b>14:12:00</b> – за 1 хвилину',
-  ], 'біля новин важить кожна секунда');
+    '⏰ Тисни зараз, найпізніше о <b>14:11:40</b>', '⏰ Натисни з <b>14:12:00</b> до 14:12:05 (за 1 хвилину)',
+  ], 'закриття в точну мить пробачає спізнення');
+  await run(NEWS_AT + MINUTE);
+  assert.deepEqual(telegram.texts.filter(text => /(EURCHF|AUDCHF) .. (ВНИЗ|ВГОРУ)/.test(text)).map(text => text.split('\n')[1]), [
+    '⌛️ Час входу, 14:11, минув. Тепер не відкривай.', '⏰ Тисни зараз, найпізніше о <b>14:12:05</b>',
+  ]);
   await run(NEWS_AT + 4 * MINUTE);
   assert.equal(telegram.texts.filter(text => text.startsWith('🟢 <b>')).length, 2);
   assert.deepEqual(telegram.texts.filter(text => text.startsWith('✅ Плюс')).map(text => text.slice(0, 20)), ['✅ Плюс – EURCHF ⬇️: ', '✅ Плюс – AUDCHF ⬆️: ']);
@@ -232,7 +242,7 @@ test('кнопка «Сигнал» перед самою подією ради�
   await pass(500);
   telegram.write('📈 Сигнал');
   await pass(3000);
-  assert.match(telegram.last.text, /🟢 <b>USDCHF ⬆️ ВГОРУ<\/b>\n⏰ Відкрий рівно о <b>14:10:00<\/b>/);
+  assert.match(telegram.last.text, /🟢 <b>USDCHF ⬆️ ВГОРУ<\/b>\n⏰ Натисни з <b>14:10:00<\/b>/);
   telegram.write('usd/chf');
   await pass(3000);
   assert.match(telegram.last.text, /Щодня в будні о 14:10 ⬆️ на 2 хвилини – 68%/);
@@ -247,7 +257,7 @@ test('подія, слабша за поріг, сама не приходить
   assert.ok(!telegram.texts.some(isSignal));
   telegram.write('📈 Сигнал');
   await pass(3000);
-  assert.match(telegram.last.text, /🟡 <b>USDCHF ⬆️ ВГОРУ<\/b>\n⏰ Відкрий рівно о <b>14:10:00<\/b>/);
+  assert.match(telegram.last.text, /🟡 <b>USDCHF ⬆️ ВГОРУ<\/b>\n⏰ Натисни з <b>14:10:00<\/b>/);
   assert.match(telegram.last.text, /56%/);
 });
 

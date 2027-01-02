@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { crc32, inflateSync } from 'node:zlib';
 import { toSeries } from '../src/analysis/series.js';
-import { Chart, strongestLevels } from '../src/analysis/setups.js';
+import { Chart, strongestLevels } from '../src/analysis/chart.js';
 import { drawChart } from '../src/telegram/picture.js';
 
 const MINUTE = 60_000, START = Date.UTC(2027, 0, 6, 10);

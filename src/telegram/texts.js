@@ -1,6 +1,7 @@
 // Everything the bot says in Telegram. Plain words, short lines: the owner reads from a phone.
 
-import { breakEven, expectedValue } from '../analysis/analyst.js';
+import { breakEven, expectedValue, isProven } from '../analysis/analyst.js';
+import { MOVES as TIMES } from '../analysis/expiry.js';
 import { PRINCIPLES } from '../knowledge/principles.js';
 import { FAMILIES, SETUP_RULES } from '../knowledge/rules.js';
 import { escape } from './api.js';
@@ -21,6 +22,7 @@ function format(zone, options) {
   return formats.get(key);
 }
 export const clock = (t, zone) => format(zone, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(t);
+const exactly = (t, zone) => `${clock(t, zone)}:${String(Math.floor(t / 1000) % 60).padStart(2, '0')}`;
 export const date = (t, zone) => format(zone, { weekday: 'short', day: '2-digit', month: '2-digit' }).format(t);
 export const day = (t, zone) => format(zone, { day: '2-digit', month: '2-digit' }).format(t);
 /** «20:45», and with the day when it is not today. */
@@ -39,74 +41,96 @@ export function plural(n, one, few, many) {
 }
 
 export function duration(seconds) {
-  const minutes = Math.round(seconds / 60), hours = Math.floor(minutes / 60), rest = minutes % 60;
-  const words = [hours ? `${hours} ${plural(hours, 'година', 'години', 'годин')}` : '', rest ? `${rest} ${plural(rest, 'хвилина', 'хвилини', 'хвилин')}` : ''];
-  return words.filter(Boolean).join(' ');
+  const hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds % 3600 / 60), rest = Math.round(seconds % 60);
+  return [
+    hours ? `${hours} ${plural(hours, 'година', 'години', 'годин')}` : '', minutes ? `${minutes} ${plural(minutes, 'хвилина', 'хвилини', 'хвилин')}` : '',
+    rest ? `${rest} ${plural(rest, 'секунда', 'секунди', 'секунд')}` : '',
+  ].filter(Boolean).join(' ');
 }
 
 const arrow = side => (side > 0 ? '⬆️' : side < 0 ? '⬇️' : '➖');
 const word = side => (side > 0 ? 'ВГОРУ' : 'ВНИЗ');
 /** Kinds of signals with their names in the statistics. */
-export const KINDS = { return: '🟢 Повернення OTC', news: '🟢 Біля новин', clock: '🟢 За годинником', technical: '⚪️ Технічні' };
-const MARKS = { return: '🟢', news: '🟢', clock: '🟢', technical: '⚪️' };
+export const KINDS = { return: '🟢 Повернення OTC', news: '🟢 Біля новин', clock: '🟢 За годинником', technical: '⚪️ Технічні', turbo: '🚀 Турбо' };
+const MARKS = { return: '🟢', news: '🟢', clock: '🟢', technical: '⚪️', turbo: '🚀' };
 const STRONG = 0.6; // a measured advantage below that is small, and the mark says so
-const markOf = ({ kind, chance }) => (kind !== 'technical' && chance < STRONG ? '🟡' : MARKS[kind]);
+const markOf = ({ kind, chance }) => (isProven(kind) && chance < STRONG ? '🟡' : MARKS[kind]);
 const title = asset => escape(asset.name);
 /** How often an event of the clock comes, by its `on`, see timesOf(). */
 const OFTEN = { 1: 'щопонеділка', 2: 'щовівторка', 3: 'щосереди', 4: 'щочетверга', 5: 'щоп’ятниці', paydays: 'у дні розрахунків у Японії' };
 const often = on => OFTEN[on] ?? 'щодня в будні';
 const capital = text => text[0].toUpperCase() + text.slice(1);
 
-const LATE_S = { clock: 15, news: 0 }; // how many seconds after its moment an event may still be opened
-export const isOver = ({ kind, t }, now) => now > t + LATE_S[kind] * 1000;
+const isEvent = kind => kind === 'clock' || kind === 'news';
+/** How long after its moment an event may still be opened, provided that the option closes at the exact minute. Measured, see docs/SIGNALS.md. */
+const grace = ({ kind, details: { phase } }) => (kind === 'clock' ? 20 : phase === 'before' ? 40 : 5) * 1000;
+export const isOver = (signal, now) => now > signal.t + grace(signal);
 
 /** When to open an event. The message is brought up to date once a minute, so it must stay true for the whole of it. */
-function opening({ kind, t }, zone, now) {
-  const at = clock(t, zone), minutes = Math.round((t - now) / MINUTE);
-  if (isOver({ kind, t }, now)) return `⌛️ Час входу, ${at}:00, минув. Тепер не відкривай.`;
-  if (now >= t) return `⏰ Відкривай зараз, найпізніше о <b>${at}:${LATE_S[kind]}</b>`;
-  return `⏰ Відкрий рівно о <b>${at}:00</b>${minutes ? ` – за ${minutes} ${plural(minutes, 'хвилину', 'хвилини', 'хвилин')}` : ''}`;
+function opening(signal, zone, now) {
+  const { kind, t, closes } = signal, minutes = Math.round((t - now) / MINUTE), last = exactly(t + grace(signal), zone);
+  if (isOver(signal, now)) return [`⌛️ Час входу, ${clock(t, zone)}, минув. Тепер не відкривай.`];
+  return [
+    now >= t ? `⏰ Тисни зараз, найпізніше о <b>${last}</b>`
+      : `⏰ Натисни з <b>${exactly(t, zone)}</b> до ${last}${minutes ? ` (за ${minutes} ${plural(minutes, 'хвилину', 'хвилини', 'хвилин')})` : ''}`,
+    `🏁 Закриття о <b>${clock(closes, zone)}</b> (немає вибору години – тривалість ${duration((closes - t) / 1000)}${kind === 'news' ? `, рівно о ${exactly(t, zone)}` : ''})`,
+  ];
 }
 
 /**
- * The signal itself. `now`: when the text is read, which for an event is before the option opens;
- * `opinion`: what Gemini thinks, when it has answered; `next`: the nearest strong moment of Analyst.plan().
+ * The signal itself, as short as it can be; everything else is in whyText(). `now`: when the text is read, which for an event
+ * is before the option opens; `opinion`: what Gemini thinks, when it has answered; `next`: the nearest strong moment of Analyst.plan().
  */
 export function signalText(signal, asset, { zone, now = signal.t, opinion = null, next = null }) {
-  const { kind, side, chance, closes, t, details } = signal;
-  const proven = kind !== 'technical';
-  const reason = { return: returnReason, news: newsReason, clock: clockReason, technical: technicalReason }[kind];
-  const lines = [
+  const { kind, side, chance, closes, t, details } = signal, time = duration((closes - t) / 1000);
+  const reason = { return: returnLine, news: newsLine, clock: clockLine, technical: technicalLine, turbo: technicalLine }[kind];
+  return [
     `${markOf(signal)} <b>${title(asset)} ${arrow(side)} ${word(side)}</b>`,
-    ...(kind in LATE_S ? [opening(signal, zone, now)] : []),
-    `⏱ <b>${duration((closes - t) / 1000)}</b>, до ${moment(closes, zone, now)}`,
-    `💰 Виплата ${signal.payout}%, у нулі – від ${percent(breakEven(signal), 1)}`,
-    proven ? `🎯 Ймовірність <b>${percent(chance)}</b>, у середньому ${signed(expectedValue(chance, signal.payout) * 100, 0)}% до ставки` : `🎲 Ймовірність ≈${percent(chance)}: доведеної переваги немає, лише для демо`,
-    '', ...reason(details, asset, side, zone),
-  ];
-  if (opinion) lines.push('', opinionText(opinion));
-  if (next) lines.push('', `🟢 Найближчий сильний момент: ${moment(next.at, zone, now)}, ${title(next.asset)} ${arrow(next.side)} ${percent(next.chance)}.`);
-  return lines.join('\n');
+    ...(isEvent(kind) ? opening(signal, zone, now) : [`⏱ <b>${time}</b>${kind === 'turbo' ? ', відкривай одразу' : `, до ${moment(closes, zone, now)}`}`]),
+    `💰 Виплата ${signal.payout}% (у нулі від ${percent(breakEven(signal), 1)})`,
+    isProven(kind) ? `🎯 Шанс <b>${percent(chance)}</b>` : `🎲 Шанс ≈${percent(chance)}, лише для демо`,
+    reason(details, asset, side, zone),
+    ...(opinion ? [`🤖 Gemini: ${opinion.verdict}`] : []),
+    ...(next ? [`🟢 Сильний: ${moment(next.at, zone, now)}, ${title(next.asset)} ${arrow(next.side)} ${percent(next.chance)}`] : []),
+  ].join('\n');
 }
 
-function clockReason({ on, wins, losses, freshWins, freshLosses, note, others }, asset, side) {
+const clockLine = ({ on, wins, losses }) => `🕑 ${capital(often(on))} в цю хвилину: ${wins} ${among(wins + losses)} разів`;
+const newsLine = ({ phase, release, news, wins, losses }, asset, side, zone) => `📰 ${phase === 'before' ? 'Перед новиною' : 'Після новини'} о ${clock(release, zone)} (${news.join('; ')}): ${wins} ${among(wins + losses)} разів`;
+const returnLine = ({ last, until, target, price: here, real }, asset) => `🧲 ${number((until - last) / DAY, 1)} дня не поверталась до ${real === null ? 'опорної ціни' : 'ринку'}: тут ${price(asset, here)}, там ${price(asset, target)}`;
+function technicalLine({ trends, agree, against }, asset, side) {
+  const along = trends.filter(trend => trend.side === side).length;
+  return `🧩 Збіглося: ${agree.length} ${plural(agree.length, 'сетап', 'сетапи', 'сетапів')}, тренд на ${along} ${among(trends.length)} таймфреймів. Проти: ${against.length}`;
+}
+
+/** Everything that stands behind a signal, for whoever presses «Чому». */
+export function whyText(signal, asset, { zone }) {
+  const { kind, side, details } = signal;
+  const reason = { return: returnReason, news: newsReason, clock: clockReason, technical: technicalReason, turbo: technicalReason }[kind];
   return [
-    `${capital(often(on))} о цій порі пара найчастіше йде ${side > 0 ? 'вгору' : 'вниз'}: так було ${wins} ${among(wins + losses)} разів, за останні 60 – ${freshWins} ${among(freshWins + freshLosses)}.${note ? ` ${note}` : ''}`,
-    'Запізнишся більш як на 15 секунд – пропусти.',
-    ...othersLine(others),
+    `🔍 <b>${title(asset)} ${arrow(side)}</b>, ${moment(signal.t, zone, signal.closes)}`, '', ...reason(details, asset, side, zone),
+    ...(isEvent(kind) ? ['', ...howToOpen(signal, zone)] : []), ...(details.opinion ? ['', opinionText(details.opinion)] : []),
+  ].join('\n');
+}
+
+/** How to open an event in the terminal. An option set to close at an exact minute forgives a late hand, one with a duration does not. */
+function howToOpen({ kind, t, closes, details: { phase } }, zone) {
+  return [
+    `👉 Якщо в терміналі час угоди можна перемкнути з тривалості на годину, обери закриття о ${clock(closes, zone)}: тоді ${phase === 'after' ? 'маєш 5 секунд' : 'кілька секунд запізнення нічого не змінять'}.`,
+    `Якщо ні, постав тривалість – ${duration((closes - t) / 1000)} – і натисни рівно о ${exactly(t, zone)}.${kind === 'news' ? ' Тут навіть 5 секунд запізнення – забагато.' : ''}`,
   ];
 }
 
-function newsReason({ phase, release, news, wins, losses, lateWins, lateLosses, others }, asset, side, zone) {
-  const before = phase === 'before', out = `${clock(release, zone)}:00`;
-  return [
-    `📰 О ${clock(release, zone)} вийде: ${news.join('; ')}.`,
-    `${before ? 'В останню хвилину перед такими новинами банки відступають, і ціна просідає' : 'Щойно новина вийшла, банки повертаються, і ціна піднімається назад'}: так було ${wins} ${among(wins + losses)} разів. Якщо натиснути на 5 секунд пізніше – ${lateWins} ${among(lateWins + lateLosses)}.`,
-    `Час звіряй із годинником у терміналі${before ? ', краще на секунду раніше, ніж пізніше' : ''}. Запізнишся більш як на 5 секунд – пропусти.`,
-    ...(before ? [`💡 Якщо термінал дає вибрати годину закриття, постав ${out}: тоді ввійти можна й на пів хвилини раніше.`] : []),
-    ...othersLine(others),
-  ];
-}
+const clockReason = ({ on, wins, losses, freshWins, freshLosses, note, others }, asset, side) => [
+  `${capital(often(on))} о цій порі пара найчастіше йде ${side > 0 ? 'вгору' : 'вниз'}: так було ${wins} ${among(wins + losses)} разів, за останні 60 – ${freshWins} ${among(freshWins + freshLosses)}.${note ? ` ${note}` : ''}`,
+  ...othersLine(others),
+];
+
+const newsReason = ({ phase, release, news, wins, losses, lateWins, lateLosses, others }, asset, side, zone) => [
+  `📰 О ${clock(release, zone)} вийде: ${news.join('; ')}.`,
+  `${phase === 'before' ? 'В останню хвилину перед такими новинами банки відступають, і ціна просідає' : 'Щойно новина вийшла, банки повертаються, і ціна піднімається назад'}: так було ${wins} ${among(wins + losses)} разів, а якщо запізнитися на 5 секунд – ${lateWins} ${among(lateWins + lateLosses)}.`,
+  ...othersLine(others),
+];
 
 const othersLine = others => (others.length ? [`Якщо виплата тут впала, так само ходять: ${others.slice(0, 3).map(({ name, side }) => `${escape(name)} ${arrow(side)}`).join(', ')}. Бери лише одну: вони рухаються разом.`] : []);
 
@@ -119,14 +143,21 @@ function returnReason({ last, until, back, target, price: here, real, early }, a
   ];
 }
 
-const MAX_SETUPS = 4;
+const MOST = { agree: 6, against: 4 }; // setups in the text, the weightiest first
 function technicalReason({ trends, agree, against }) {
+  const some = (name, list, most) => (list.length ? [`<b>${name}: ${list.length}</b>`, ...list.slice(0, most).map(setupLine), ...(list.length > most ? [`… і ще ${list.length - most}`] : [])] : []);
   return [
-    `Тренд: ${trendLine(trends)}`,
-    ...agree.slice(0, MAX_SETUPS).map(setupLine),
-    ...(agree.length > MAX_SETUPS ? [`… і ще ${agree.length - MAX_SETUPS} за`] : []),
-    ...(against.length ? [`Проти: ${against.slice(0, 3).map(({ id, frame }) => `${SETUP_RULES[id].name} (${frame})`).join(', ')}`] : []),
+    `Тренд: ${trendLine(trends)}`, ...some('За', agree, MOST.agree), ...some('Проти', against, MOST.against),
+    ...(agree[0]?.window ? [whyLine(agree[0])] : []), // signals of older versions do not have it
   ];
+}
+
+const MOVES = { burst: 'пробій діє', turn: 'розворот триває', back: 'повернення до середини триває', trend: 'рух за трендом триває', figure: 'фігура відпрацьовує' };
+/** Why the option lasts as long as it does. */
+function whyLine({ frame, expiry, window: { move, pace, room } }) {
+  const [from, to] = TIMES[move], calm = pace > 1.4 ? 'Ринок зараз спокійніший, ніж звичайно, тому беру довше.' : pace < 0.7 ? 'Ринок зараз жвавіший, ніж звичайно, тому беру коротше.' : '';
+  const near = room !== null && room < 2 ? `До сильного рівня – лише ${number(room, 1)} звичайної свічки, тож довго не чекаю.` : '';
+  return [`⏳ Чому ${duration(expiry)}: ${MOVES[move]} зазвичай ${from}–${to} ${plural(to, 'свічка', 'свічки', 'свічок')} ${frame}.`, calm, near].filter(Boolean).join(' ');
 }
 
 export const trendLine = trends => (trends.length ? trends.map(({ name, side }) => `${name} ${arrow(side)}`).join('  ') : 'замало свічок');
@@ -148,10 +179,20 @@ export const chartText = (frame, side, real) => `<b>${frame}</b>. ${real === und
 
 const RESULTS = { win: '✅ Плюс', loss: '❌ Мінус', tie: '↩️ Повернення ставки', unknown: '❔ Результат невідомий: не було котировок' };
 
-export function resultText(signal, asset, stats) {
+/** @param {object | null} lesson what the bot takes from it, see Experience.learn() */
+export function resultText(signal, asset, { wins, losses }, lesson = null) {
   const way = signal.closed === null ? '' : `: ${price(asset, signal.price)} → ${price(asset, signal.closed)}`;
-  const score = stats.wins + stats.losses ? `\n${MARKS[signal.kind]} Рахунок за 30 днів: ${stats.wins} ${among(stats.wins + stats.losses)} у плюс (${percent(stats.wins / (stats.wins + stats.losses))})` : '';
-  return `${RESULTS[signal.result]} – ${title(asset)} ${arrow(signal.side)}${way}${score}`;
+  return [
+    `${RESULTS[signal.result]} – ${title(asset)} ${arrow(signal.side)}${way}`,
+    ...(wins + losses ? [`${MARKS[signal.kind]} За 30 днів: ${wins} ${among(wins + losses)} у плюс (${percent(wins / (wins + losses))})`] : []),
+    ...(lesson ? [`🧠 ${lessonLine(lesson)}`] : []),
+  ].join('\n');
+}
+
+function lessonLine({ right, wrong, shift }) {
+  if (shift !== undefined) return `Урок: до шансу таких сигналів тепер ${signed(shift * 100)}%`;
+  const names = ids => `${ids.slice(0, 2).map(id => SETUP_RULES[id].name).join(', ')}${ids.length > 2 ? ` і ще ${ids.length - 2}` : ''}`;
+  return [...(right.length ? [`Вірю більше: ${names(right)}.`] : []), ...(wrong.length ? [`Менше: ${names(wrong)}.`] : [])].join(' ');
 }
 
 export const returnedText = (signal, asset, { price: after }) => `⚡️ ${title(asset)} щойно повернулась до ринку: ${price(asset, after)}. ${signal.side * (after - signal.price) > 0 ? 'Угода тепер далеко в плюсі, чекай закриття.' : 'На жаль, у другий бік.'}`;
@@ -213,6 +254,33 @@ export function statsText({ stats, open, lessons, health, zone }) {
     `За виплати 92% у нулі виходиш від 52,1%. До 50 сигналів відсоток ще нічого не доводить.`, '',
     `🧠 Пам’ять: ${lessons.signals.toLocaleString('uk-UA')} перевірених входів, останній урок – ${lessons.until ? `${date(lessons.until, zone)}, ${clock(lessons.until, zone)}` : 'ще попереду'}.`,
     ...(health.expected >= 1 ? [`🧲 Повернення до ринку за 9 днів: ${health.seen}, за правилом мало бути ${number(health.expected, 0)}.`] : []),
+  ].join('\n');
+}
+
+/** @param {object} learned see Experience.summary() */
+export function learnedText({ count, best, worst, pairs: known, shifts }, { signals, until }, { zone }) {
+  const row = ([id, wins, losses]) => `• ${SETUP_RULES[id]?.name ?? escape(id)} – ${wins} ${among(wins + losses)}`;
+  const block = (name, rows) => (rows.length ? ['', `<b>${name}</b>`, ...rows.slice(0, 5).map(row)] : []);
+  return [
+    `🧠 <b>Чого я навчився на власних сигналах: ${count}</b>`,
+    ...(count ? [] : ['', 'Поки нічого: жоден сигнал ще не закрився.']),
+    ...(shifts.length ? ['', '<b>Поправка до обіцяного шансу</b>', ...shifts.map(([kind, wins, losses, shift]) => `${KINDS[kind]}: ${wins} ${among(wins + losses)} у плюс, ${signed(shift * 100)}%`)] : []),
+    ...block('Вірю більше', best), ...block('Вірю менше', worst), ...block('Пари', known), '',
+    `📚 А ще щодня вчусь на всіх парах одразу: у пам’яті ${signals.toLocaleString('uk-UA')} входів, останній урок – ${until ? `${date(until, zone)}, ${clock(until, zone)}` : 'ще попереду'}.`,
+    'Власний досвід вирішує між майже рівними кандидатами. Кілька угод – це ще везіння, тому довіра змінюється потроху, а давнє поступово забувається.',
+  ].join('\n');
+}
+
+const RATED = { least: 10_000, best: 10 }; // a setup needs so many entries behind it to be called good or bad
+/** @param {{ otc: [string, number, number][], real: [string, number, number][] }} rankings see Memory.ranking() */
+export function ratingText({ otc, real }) {
+  const rows = list => list.filter(([, wins, losses]) => wins + losses >= RATED.least).slice(0, RATED.best)
+    .map(([id, wins, losses], i) => `${i + 1}. ${SETUP_RULES[id]?.name ?? escape(id)} – ${percent(wins / (wins + losses), 1)}`);
+  const total = Math.round([...otc, ...real].reduce((sum, [, wins, losses]) => sum + wins + losses, 0) / 1e6);
+  return [
+    `🏆 <b>Що справді щось показує</b>`, `${Object.keys(SETUP_RULES).length} сетапів, ${total} млн входів на котировках Pocket Option.`, '',
+    '<b>Справжній ринок</b>', ...rows(real), 'Найкращі тут ловлять повернення ціни після надмірного руху. Але за виплати 83% треба щонайменше 54,6%.', '',
+    '<b>OTC</b>', ...rows(otc), 'Треба від 52,1%. На OTC ніхто не кращий за монетку: різниця – це випадковість.',
   ].join('\n');
 }
 
@@ -300,6 +368,21 @@ export const zonesMenu = now => ({
   buttons: pairs(Object.entries(ZONES).map(([zone, name]) => [`${name} ${clock(now, zone)}`, `zone:${zone}`]), 2),
 });
 
+/** Sent once after an update that has changed the keyboard, see VERSION in bot.js. */
+export const UPDATE = `🆕 <b>Я оновився.</b> Кнопки внизу тепер такі:
+
+📈 <b>Сигнал</b> – найкращий з усіх, які зараз є. Спершу шукаю сильні. Якщо їх немає, беру найвищу виплату, а серед рівних – пару, де збігається найбільше таймфреймів і сетапів.
+
+Окремі режими, якщо хочеш сам обрати час угоди:
+🚀 <b>Турбо</b> – 15–30 секунд, лише OTC
+⚡️ <b>Скальпінг</b> – 1–5 хвилин
+⏱ <b>Короткі</b> – 5–30 хвилин
+🕰 <b>Довгі</b> – від 45 хвилин до 4 годин
+
+⏳ У кожному технічному сигналі пояснюю, чому саме такий час.
+📚 Правил на графіку тепер ${Object.keys(SETUP_RULES).length}, у кожного є джерело й чесний результат.
+🎲 Догони перевірив: після трьох мінусів поспіль наступна угода виграє так само, як завжди. Подробиці – «📚 Правила» → «Догони».`;
+
 export const HELLO = `👋 <b>Я – Торговий бот-сигнальщик.</b> Працюю лише для тебе.
 
 Читаю всі котировки Pocket Option напряму, щохвилини перевіряю кожну пару й раджу: пара, вгору чи вниз, на який час.
@@ -307,6 +390,8 @@ export const HELLO = `👋 <b>Я – Торговий бот-сигнальщи�
 🟢 <b>Сильний сигнал</b> – є перевага, яку я виміряв на історії. Їх три види: хвилина до й після важливих новин; хвилина, в яку справжня пара більшість днів іде в той самий бік; OTC-ціна, що ось-ось повернеться до ринкової. Такі приходять самі, у будні.
 🟡 <b>Слабший</b> – перевага того самого виду, але невелика: шанс нижче 60%. Сам не приходить, лише за кнопкою «📈 Сигнал».
 ⚪️ <b>Технічний сигнал</b> – Smart Money, рівні, тренди, Фібоначчі, індикатори. На OTC це 50 на 50, тому лише для демо.
+
+📈 <b>Сигнал</b> дає найкраще з усього. 🚀 ⚡️ ⏱ 🕰 – окремі режими: від 15 секунд до 4 годин.
 
 Прибутку не обіцяю: рахую кожен свій сигнал і показую чесну статистику.`;
 

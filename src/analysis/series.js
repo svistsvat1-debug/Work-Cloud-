@@ -57,14 +57,21 @@ export function meanAndDeviation(x, period) {
 
 /** The highest (sign 1) or the lowest (sign -1) value of the last `period` candles, this one included. */
 export function extreme(x, period, sign) {
-  const out = new Float64Array(x.length).fill(NaN);
+  const at = extremeAt(x, period, sign), out = new Float64Array(x.length).fill(NaN);
+  for (let i = period - 1; i < x.length; i++) out[i] = x[at[i]];
+  return out;
+}
+
+/** The same as an index of the candle, the newest of equal ones; -1 while there are too few candles. */
+function extremeAt(x, period, sign) {
+  const out = new Int32Array(x.length).fill(-1);
   const queue = new Int32Array(x.length); // indexes, from the most extreme value on
   let head = 0, tail = 0;
   for (let i = 0; i < x.length; i++) {
     while (tail > head && sign * x[queue[tail - 1]] <= sign * x[i]) tail--;
     queue[tail++] = i;
     if (queue[head] <= i - period) head++;
-    if (i >= period - 1) out[i] = x[queue[head]];
+    if (i >= period - 1) out[i] = queue[head];
   }
   return out;
 }
@@ -132,11 +139,11 @@ export function cci({ n, h, l, c }, period = 20) {
   return out;
 }
 
-/** Side of the Supertrend line: 1 below the price (up), -1 above it (down), 0 while it is unknown. */
+/** The Supertrend line and its side: 1 below the price (up), -1 above it (down), 0 while it is unknown. */
 export function supertrend(s, period = 10, multiplier = 3) {
   const { n, h, l, c } = s;
   const range = atr(s, period);
-  const side = new Int8Array(n);
+  const side = new Int8Array(n), line = new Float64Array(n).fill(NaN);
   let upper = Infinity, lower = -Infinity;
   for (let i = period; i < n; i++) {
     const middle = (h[i] + l[i]) / 2;
@@ -144,8 +151,9 @@ export function supertrend(s, period = 10, multiplier = 3) {
     upper = top < upper || c[i - 1] > upper ? top : upper;
     lower = bottom > lower || c[i - 1] < lower ? bottom : lower;
     side[i] = c[i] > upper ? 1 : c[i] < lower ? -1 : side[i - 1];
+    line[i] = side[i] > 0 ? lower : side[i] < 0 ? upper : NaN;
   }
-  return side;
+  return { side, line };
 }
 
 /** Side of the parabolic SAR: 1 up, -1 down. */
@@ -204,4 +212,79 @@ export function heikinAshi({ n, o, h, l, c }) {
     open[i] = i ? (open[i - 1] + close[i - 1]) / 2 : (o[i] + c[i]) / 2;
   }
   return { open, close };
+}
+
+/** Aroon: how fresh the highest high and the lowest low of `period` candles are, 100 right now. */
+export function aroon({ h, l }, period = 25) {
+  const fresh = (x, sign) => {
+    const at = extremeAt(x, period + 1, sign), out = new Float64Array(x.length).fill(NaN);
+    for (let i = period; i < x.length; i++) out[i] = 100 * (period - (i - at[i])) / period;
+    return out;
+  };
+  return { up: fresh(h, 1), down: fresh(l, -1) };
+}
+
+/** Weighted moving average: the newest value weighs `period`, the oldest 1. */
+export function wma(x, period, from = 0) {
+  const out = new Float64Array(x.length).fill(NaN), all = period * (period + 1) / 2, base = x[from];
+  let sum = 0, weighted = 0;
+  for (let i = from; i < x.length; i++) {
+    const v = x[i] - base;
+    weighted += period * v - sum; // everything that was there grows older by one
+    sum += v - (i >= from + period ? x[i - period] - base : 0);
+    if (i >= from + period - 1) out[i] = base + weighted / all;
+  }
+  return out;
+}
+
+/** The Awesome Oscillator of Bill Williams: the average middle of 5 candles minus that of 34. */
+export function awesome(middle) {
+  const quick = sma(middle, 5), slow = sma(middle, 34);
+  return quick.map((v, i) => v - slow[i]);
+}
+
+/**
+ * A stop that follows a line at the distance `gap` and jumps to the other side when the line crosses it: 1 where it has
+ * just jumped below the line, -1 where above it.
+ */
+export function trailing(line, gap, first) {
+  const out = new Int8Array(line.length);
+  let stop = NaN;
+  for (let i = first; i < line.length; i++) {
+    const now = line[i], was = line[i - 1], old = Number.isNaN(stop) ? now - gap[i] : stop;
+    stop = now > old && was > old ? Math.max(old, now - gap[i]) : now < old && was < old ? Math.min(old, now + gap[i]) : now > old ? now - gap[i] : now + gap[i];
+    out[i] = now > old && was <= old ? 1 : now < old && was >= old ? -1 : 0;
+  }
+  return out;
+}
+
+/** Hull's moving average: quick and smooth at once. */
+export function hull(x, period) {
+  const half = wma(x, Math.round(period / 2)), whole = wma(x, period);
+  return wma(half.map((v, i) => 2 * v - whole[i]), Math.round(Math.sqrt(period)), period - 1);
+}
+
+/** The straight line through the last `period` values: its value and slope at the last of them, and how far the values lie from it. */
+export function regression(x, period) {
+  const n = x.length, value = new Float64Array(n).fill(NaN), slope = new Float64Array(n).fill(NaN), deviation = new Float64Array(n).fill(NaN);
+  const centre = (period - 1) / 2, spread = period * (period * period - 1) / 12, base = x[0];
+  let sum = 0, squares = 0, weighted = 0; // weighted: the sum of k * x, k = 0 for the oldest value
+  for (let i = 0; i < n; i++) {
+    const v = x[i] - base;
+    if (i >= period) {
+      const old = x[i - period] - base;
+      weighted += (period - 1) * v - (sum - old);
+      sum += v - old;
+      squares += v * v - old * old;
+    } else {
+      weighted += i * v;
+      sum += v;
+      squares += v * v;
+    }
+    if (i < period - 1) continue;
+    slope[i] = (weighted - centre * sum) / spread;
+    value[i] = base + sum / period + slope[i] * centre;
+    deviation[i] = Math.sqrt(Math.max(0, squares / period - (sum / period) ** 2 - slope[i] ** 2 * spread / period));
+  }
+  return { value, slope, deviation };
 }

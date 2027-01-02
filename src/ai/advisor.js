@@ -1,4 +1,4 @@
-// What the bot asks Gemini: a second opinion on the best candidates and answers to the owner's questions.
+// What the bot asks Gemini: a second opinion on a signal and answers to the owner's questions.
 // Gemini sees exactly what the bot has found and the rules of the knowledge base, and nothing about the owner.
 
 import { breakEven } from '../analysis/analyst.js';
@@ -15,13 +15,12 @@ ${Object.values(PRINCIPLES).map(({ name, text }) => `• ${name}. ${text.join(' 
 const OPINION = {
   type: 'object',
   properties: {
-    choice: { type: 'integer', description: 'номер найкращого кандидата зі списку' },
-    verdict: { type: 'string', enum: ['за', 'обережно', 'проти'], description: 'чи варто брати обраного кандидата' },
+    verdict: { type: 'string', enum: ['за', 'обережно', 'проти'], description: 'чи варто брати цей сигнал' },
     reason: { type: 'string', description: 'чому, одне-два короткі речення' },
     risk: { type: 'string', description: 'що може зламати цю ідею, одне коротке речення' },
   },
-  required: ['choice', 'verdict', 'reason', 'risk'],
-  propertyOrdering: ['choice', 'verdict', 'reason', 'risk'],
+  required: ['verdict', 'reason', 'risk'],
+  propertyOrdering: ['verdict', 'reason', 'risk'],
 };
 
 export class Advisor {
@@ -30,21 +29,19 @@ export class Advisor {
   constructor(gemini) { this.#gemini = gemini; }
 
   /**
-   * Lets Gemini choose among the candidates of the analyst.
-   * @returns {Promise<{ choice: number, verdict: string, reason: string, risk: string } | null>} null when there is no answer
+   * What Gemini thinks of a candidate of the analyst.
+   * @returns {Promise<{ verdict: string, reason: string, risk: string } | null>} null when there is no answer
    */
-  async choose(candidates) {
-    if (!this.#gemini.on || !candidates.length) return null;
-    const setups = new Set(candidates.flatMap(({ view }) => (view.agree ? [...view.agree, ...view.against] : [])).map(({ id }) => id));
+  async judge(candidate) {
+    if (!this.#gemini.on) return null;
+    const { view } = candidate, setups = new Set([...view.agree ?? [], ...view.against ?? []].map(({ id }) => id));
     const prompt = [
-      candidates.length > 1 ? 'Обери з кандидатів одного найкращого й оціни його.' : 'Оціни цього кандидата.',
-      `КАНДИДАТИ\n${candidates.map((candidate, i) => `${i}. ${JSON.stringify(describe(candidate))}`).join('\n')}`,
+      `Оціни цей сигнал.\n${JSON.stringify(describe(candidate))}`,
       setups.size ? `ЩО ОЗНАЧАЮТЬ ЦІ СЕТАПИ\n${[...setups].map(id => `• ${SETUP_RULES[id].name}: ${SETUP_RULES[id].text}`).join('\n')}` : '',
     ].join('\n\n');
     try {
-      const answer = await this.#gemini.ask({ system: ROLE, prompt, schema: OPINION });
-      if (!Number.isInteger(answer.choice) || !candidates[answer.choice] || !OPINION.properties.verdict.enum.includes(answer.verdict)) return null;
-      return { choice: answer.choice, verdict: answer.verdict, reason: short(answer.reason, 400), risk: short(answer.risk, 250) };
+      const { verdict, reason, risk } = await this.#gemini.ask({ system: ROLE, prompt, schema: OPINION });
+      return OPINION.properties.verdict.enum.includes(verdict) ? { verdict, reason: short(reason, 400), risk: short(risk, 250) } : null;
     } catch {
       return null; // the signal does not wait for Gemini; the reason is kept in gemini.problem
     }
@@ -67,7 +64,7 @@ const short = (text, length) => (String(text ?? '').length > length ? `${String(
 /** A candidate in words and numbers that a language model understands. */
 export function describe({ kind, asset, expiry, side, chance, view }) {
   const common = {
-    пара: asset.name, ринок: asset.otc ? 'OTC' : 'справжній', напрямок: way(side), 'час угоди, хв': expiry / 60,
+    пара: asset.name, ринок: asset.otc ? 'OTC' : 'справжній', напрямок: way(side), 'час угоди, хв': Math.round(expiry / 6) / 10,
     'виплата, %': asset.payout, 'ймовірність, %': percent(chance), 'межа беззбитковості, %': percent(breakEven(asset)),
   };
   if (kind === 'return') {

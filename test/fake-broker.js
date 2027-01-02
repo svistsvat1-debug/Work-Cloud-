@@ -24,7 +24,7 @@ export class FakeBroker {
   quiet = () => false; // (t, symbol) => true: this pair has no tick at this moment
   shift = () => 0; // (t, symbol) => how far the price is from the usual one
   frozen = () => false; // (symbol) => true: the price of this pair never changes
-  hours = {}; // symbol -> { active, closesAt, opensAt } of a pair that is not open all the time
+  hours = {}; // symbol -> { active, closesAt, opensAt } of a pair that is not open all the time; { long: true }: a real one with options of hours, like gold
   online = true;
 
   /** @param {{ pairs?: Record<string, number>, shiftMs?: number }} options pairs: symbol -> payout; shiftMs: server clock minus UTC */
@@ -155,9 +155,9 @@ class FakeSocket extends EventTarget {
 }
 
 /** A row of updateAssets with the columns where the real server keeps them. */
-export function assetRow(symbol, payout, { active = true, closesAt = null, opensAt = null } = {}) {
+export function assetRow(symbol, payout, { active = true, closesAt = null, opensAt = null, long = symbol.endsWith('_otc') } = {}) {
   const otc = symbol.endsWith('_otc');
-  const expiries = [60, 120, 180, 300, ...(otc ? [600, 900, 1800, 2700, 3600, 7200, 10_800, 14_400] : [])].map(time => ({ time }));
+  const expiries = [60, 120, 180, 300, ...(long ? [600, 900, 1800, 2700, 3600, 7200, 10_800, 14_400] : [])].map(time => ({ time }));
   const closes = closesAt ? (closesAt + SERVER_SHIFT_MS) / SECOND : active ? 0 : -1, opens = opensAt ? (opensAt + SERVER_SHIFT_MS) / SECOND : -1;
   return [1, symbol, symbol.replace('_otc', ' OTC'), 'currency', 5, payout, 60, 30, 3, otc ? 1 : 0, 0, 0, [], 0, active, expiries, closes, 5, opens];
 }

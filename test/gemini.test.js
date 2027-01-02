@@ -75,9 +75,8 @@ test('порада: дивна відповідь не потрапляє до �
   const setup = { id: 'fvg', frame: 'M5', side: 1, wins: 10, losses: 9, freshWins: 1, freshLosses: 1 };
   const candidate = { kind: 'technical', asset, expiry: 900, side: 1, chance: 0.5, value: -0.04, view: { trends: [{ name: 'H1', side: 1 }], agree: [setup], against: [] } };
   const advisor = answer => new Advisor(google(() => text(JSON.stringify(answer))).gemini);
-  const good = { choice: 1, verdict: 'обережно', reason: 'Бо так', risk: 'Усе' };
-  assert.deepEqual(await during(advisor(good).choose([candidate, candidate])), good);
-  assert.equal(await during(advisor({ ...good, choice: 5 }).choose([candidate, candidate])), null);
-  assert.equal(await during(advisor({ ...good, verdict: 'купуй усе' }).choose([candidate, candidate])), null);
-  assert.equal(await new Advisor(new Gemini({ key: undefined })).choose([candidate]), null);
+  const good = { verdict: 'обережно', reason: 'Бо так', risk: 'Усе' };
+  assert.deepEqual(await during(advisor(good).judge(candidate)), good);
+  assert.equal(await during(advisor({ ...good, verdict: 'купуй усе' }).judge(candidate)), null);
+  assert.equal(await new Advisor(new Gemini({ key: undefined })).judge(candidate), null);
 });

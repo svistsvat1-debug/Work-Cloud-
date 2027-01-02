@@ -1,17 +1,18 @@
 // Looks over the whole market and says which option is the best one right now.
 //
-// Four kinds of candidates, and they are never mixed up. Three have an advantage proven on days they had not seen:
+// Five kinds of candidates, and they are never mixed up. Three have an advantage proven on days they had not seen:
 //  - `return`: an OTC pair is due to jump back to the real price (see sync.js);
 //  - `clock`: a real pair goes the same way at the same minute of most trading days (see clock.js);
 //  - `news`: real pairs sink right before scheduled news and come back right after it (see clock.js).
-// The fourth has none:
-//  - `technical`: classic setups on several timeframes. On OTC quotes they win as often as a coin does.
+// The others have none. On OTC quotes they win as often as a coin does:
+//  - `technical`: classic setups on all timeframes, for options from a minute to four hours;
+//  - `turbo`: the same on candles of five seconds, for options of 15 and 30 seconds.
 
 import { breakEvenWinRate, isTraded } from '../po/market.js';
 import { PERIODS } from '../quotes/history.js';
 import { toSeries } from './series.js';
-import { Chart, strongestLevels } from './setups.js';
-import { ANALYSED, examine } from './technical.js';
+import { Chart, strongestLevels } from './chart.js';
+import { ANALYSED, FIRST, LOOK, examine, survey } from './technical.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -21,9 +22,15 @@ const WORTH = 0.01; // a shorter option is taken when it promises almost as much
 // Payouts of OTC pairs wander between 20% and 92%. A low one reaches a good one within an hour about every second time.
 const PATIENCE = { payout: 85, hope: 0.013 }; // hope: the chance of that within the next minute
 const NEWS_AROUND = 15 * MINUTE; // so near to scheduled news the chart of a real pair tells nothing
+const LONGEST = 4 * HOUR; // the longest option there is
 const CANDLES = 1000;
 const CANDLES_AT_ONCE = 450; // for a pair whose candles are not stored yet: more of them would take half a minute
 const DRAWN = 80; // candles in a picture
+const TURBO = { expiries: [15, 30], pairs: 30 }; // so many of the best payouts are looked at: their quotes must be of this very second
+const AGREES = 0.004; // what one more confirmation is worth, in average profit: less than 1% of payout
+
+/** Signals with a measured advantage; the others are for practice. */
+export const isProven = kind => kind !== 'technical' && kind !== 'turbo';
 
 /** What a stake of 1 brings on average. */
 export const expectedValue = (chance, payout) => chance * (1 + payout / 100) - 1;
@@ -36,14 +43,16 @@ function isEarly({ chance, value, expiry, asset, view }) {
 }
 
 export class Analyst {
-  #feed; #recorder; #returns; #clock; #memory; #now;
+  #feed; #recorder; #returns; #clock; #memory; #experience; #now;
+  #surveys = new Map(); // `${symbol} ${periodS}` -> what its last closed candle shows, see survey()
 
-  constructor({ feed, recorder, returns, clock, memory, now = Date.now }) {
+  constructor({ feed, recorder, returns, clock, memory, experience, now = Date.now }) {
     this.#feed = feed;
     this.#recorder = recorder;
     this.#returns = returns;
     this.#clock = clock;
     this.#memory = memory;
+    this.#experience = experience;
     this.#now = now;
   }
 
@@ -78,7 +87,9 @@ export class Analyst {
   #bestReturn(asset, at) {
     const options = asset.expiries.filter(expiry => expiry >= SHORTEST_RETURN).map(expiry => {
       const view = this.#returns.outlook(asset, expiry * 1000, at);
-      return view && { kind: 'return', asset, expiry, side: view.direction, chance: view.chance, value: expectedValue(view.chance, asset.payout), view };
+      if (!view) return null;
+      const chance = this.#experience.chance('return', view.chance);
+      return { kind: 'return', asset, expiry, side: view.direction, chance, value: expectedValue(chance, asset.payout), view };
     }).filter(Boolean);
     if (!options.length) return null;
     const most = Math.max(...options.map(({ value }) => value));
@@ -94,7 +105,10 @@ export class Analyst {
     return this.#clock.moments(from, to).flatMap(({ kind, at, minutes, pairs, ...about }) => {
       const options = pairs.map(pair => ({ pair, asset: this.#feed.assets.get(pair.symbol) }))
         .filter(({ asset }) => asset?.expiries.includes(minutes * 60) && isTraded(asset, at, at + minutes * MINUTE) && (!soon || (asset.active && !this.#isFrozen(asset))))
-        .map(({ pair, asset }) => ({ kind, asset, at, expiry: minutes * 60, side: pair.side, chance: pair.chance, value: expectedValue(pair.chance, asset.payout), view: { ...pair, ...about } }))
+        .map(({ pair, asset }) => {
+          const chance = this.#experience.chance(kind, pair.chance);
+          return { kind, asset, at, expiry: minutes * 60, side: pair.side, chance, value: expectedValue(chance, asset.payout), view: { ...pair, ...about } };
+        })
         .sort((a, b) => (soon ? b.value - a.value : b.chance - a.chance));
       return options.length ? [{ ...options[0], others: options.slice(1).map(({ asset, side, chance }) => ({ asset, side, chance })) }] : [];
     });
@@ -131,13 +145,30 @@ export class Analyst {
       && ANALYSED.every(periodS => this.#recorder.atHand(asset.symbol, periodS)));
   }
 
-  /** Technical candidates among the pairs that are ready, the most convincing first. */
-  async technical({ minPayout = 0, limit = Infinity } = {}) {
-    const found = [], now = this.#now(), news = this.#clock.moments(now - NEWS_AROUND, now + NEWS_AROUND).some(({ kind }) => kind === 'news');
-    for (const asset of this.ready(minPayout)) {
-      if ((news && !asset.otc) || this.#isFrozen(asset)) continue;
-      const view = await this.#examine(asset).catch(() => null); // a pair whose candles cannot be had is simply left out
-      if (view?.main) found.push(this.#technical(asset, view));
+  /**
+   * Technical candidates among the pairs that are ready, the best first: money before all, then how much agrees and how
+   * such setups did in the signals of the bot itself.
+   * @param {{ minPayout?: number, from?: number, to?: number, limit?: number }} options from, to: how long the option may last, in seconds
+   */
+  async technical({ minPayout = 0, from = 60, to = Infinity, limit = Infinity } = {}) {
+    const news = this.#news();
+    const pairs = this.ready(minPayout).filter(asset => asset.otc || news.every(release => Math.abs(release - this.#now()) > NEWS_AROUND));
+    return this.#best(pairs, 'technical', asset => this.#expiries(asset, news).filter(expiry => expiry >= from && expiry <= to), limit);
+  }
+
+  /** The same for options of 15 and 30 seconds: only OTC pairs have them. */
+  async turbo({ minPayout = 0, limit = Infinity } = {}) {
+    const pairs = this.ready(minPayout).filter(({ otc, minExpiry }) => otc && minExpiry <= TURBO.expiries[0]).slice(0, TURBO.pairs);
+    const failed = await this.#feed.refreshAll(pairs.map(({ symbol }) => symbol)); // a minute is old for such an option
+    return this.#best(pairs.filter(({ symbol }) => !failed.includes(symbol)), 'turbo', () => TURBO.expiries, limit);
+  }
+
+  async #best(pairs, kind, expiriesOf, limit) {
+    const found = [];
+    for (const asset of pairs) {
+      if (this.#isFrozen(asset)) continue;
+      const view = await this.#examine(asset, kind === 'turbo' ? LOOK.turbo : LOOK.usual, expiriesOf(asset)).catch(() => null); // a pair whose candles cannot be had is simply left out
+      if (view?.main) found.push(this.#technical(asset, view, kind));
     }
     return found.sort((a, b) => rank(b) - rank(a)).slice(0, limit);
   }
@@ -148,19 +179,19 @@ export class Analyst {
     return stored !== null && stored.candles.slice(-60).every(({ h, l }) => h === l);
   }
 
-  #technical(asset, view) {
+  #technical(asset, view, kind = 'technical') {
     const { expiry } = view.main, { side } = view;
     // On an OTC pair a return may come during any option, so its direction counts for every kind of signal.
     const pull = asset.otc ? this.#returns.outlook(asset, expiry * 1000) : null;
     const chance = view.chance + (pull ? side * pull.direction * (pull.chance - 0.5) : 0);
-    return { kind: 'technical', asset, expiry, side, chance, value: expectedValue(chance, asset.payout), view };
+    return { kind, asset, expiry, side, chance, value: expectedValue(chance, asset.payout), trust: this.#experience.trust(asset, view), view };
   }
 
   /** Everything about one pair: { asset, frozen, back, events, technical, trends }; what there is nothing to say about is null. */
   async pair(asset) {
     await this.#returns.refresh(asset.symbol);
-    const view = await this.#examine(asset), frozen = asset.active && this.#isFrozen(asset);
-    return { asset, frozen, back: asset.otc ? this.#bestReturn(asset, this.#now()) : null, events: this.#eventsOf(asset.symbol), technical: view?.main && !frozen ? this.#technical(asset, view) : null, trends: view?.trends ?? [] };
+    const view = await this.#examine(asset, LOOK.usual, this.#expiries(asset)), frozen = asset.active && this.#isFrozen(asset);
+    return { asset, frozen, back: asset.otc ? this.#bestReturn(asset, this.#now()) : null, events: this.#eventsOf(asset.symbol), technical: view.main && !frozen ? this.#technical(asset, view) : null, trends: view.trends };
   }
 
   /** The events of a week in which a pair takes part, the nearest first: every minute of the day once, every phase of the news once. */
@@ -168,14 +199,38 @@ export class Analyst {
     const now = this.#now(), found = new Map();
     for (const { kind, at, minutes, phase, on, pairs } of this.#clock.moments(now, now + 7 * DAY)) {
       const pair = pairs.find(one => one.symbol === symbol), sort = phase ?? at % DAY;
-      if (pair && !found.has(sort)) found.set(sort, { ...pair, kind, phase, on, at, expiry: minutes * 60 });
+      if (pair && !found.has(sort)) found.set(sort, { ...pair, chance: this.#experience.chance(kind, pair.chance), kind, phase, on, at, expiry: minutes * 60 });
     }
     return [...found.values()];
   }
 
-  #examine(asset) {
-    const now = this.#now(), expiries = asset.expiries.filter(expiry => isTraded(asset, now, now + expiry * 1000));
-    return examine(periodS => this.#candles(asset, periodS), { now, expiries, market: asset.otc ? 'otc' : 'real', memory: this.#memory });
+  /** When scheduled news comes out, from the last ones that may still be felt to those that the longest option could meet. */
+  #news() {
+    const now = this.#now();
+    return [...new Set(this.#clock.moments(now - NEWS_AROUND - MINUTE, now + LONGEST).filter(({ kind }) => kind === 'news').map(({ release }) => release))];
+  }
+
+  /** Options that close while the pair is still traded and, on the real market, before the next news. */
+  #expiries(asset, news = this.#news()) {
+    const now = this.#now(), ends = expiry => now + expiry * 1000;
+    return asset.expiries.filter(expiry => isTraded(asset, now, ends(expiry)) && (asset.otc || news.every(release => release < now || release > ends(expiry) + MINUTE)));
+  }
+
+  async #examine(asset, frames, expiries) {
+    const views = [];
+    for (const frame of frames) views.push(await this.#survey(asset, frame));
+    return examine(views.filter(Boolean), { now: this.#now(), expiries, market: asset.otc ? 'otc' : 'real', memory: this.#memory });
+  }
+
+  /** Charts are looked at once per candle: until the next one closes, the answer is the same. */
+  async #survey(asset, frame) {
+    const key = `${asset.symbol} ${frame.periodS}`, step = frame.periodS * 1000, known = this.#surveys.get(key);
+    if (known && this.#now() < known.t + 2 * step) return known;
+    const { closed } = await this.#candles(asset, frame.periodS);
+    if (closed.length <= FIRST) return null;
+    const view = survey(new Chart(toSeries(closed)), frame);
+    this.#surveys.set(key, view);
+    return view;
   }
 
   #candles({ symbol }, periodS) { return this.#recorder.candles(symbol, periodS, Math.min(CANDLES, this.#recorder.atHand(symbol, periodS) || CANDLES_AT_ONCE)); }
@@ -188,8 +243,8 @@ export class Analyst {
   }
 }
 
-/** Money first; what agrees on the chart decides between almost equal ones. */
-const rank = ({ value, view }) => value + 0.004 * view.points;
+/** Money first; what agrees on the charts and what the bot has lived through decide between almost equal ones. */
+const rank = ({ value, view, trust }) => value + AGREES * view.points + trust;
 
 /** Share of wins a pair needs to break even, for the texts. */
 export const breakEven = asset => breakEvenWinRate(asset.payout);

@@ -11,13 +11,14 @@ export class Memory {
   #counts; // `${setup} ${market} ${periodS} ${horizon}` -> [wins, losses]
   #learnedUntil;
 
-  /** @param {{ measured?: Record<string, [number, number]> }} options measured: the counts to begin with */
+  /** @param {{ measured?: Record<string, [number, number, number][]> }} options measured: the counts to begin with, see src/knowledge/measured.js */
   constructor({ sql, measured = {}, now = Date.now }) {
     this.#sql = sql;
     this.#now = now;
     sql.exec('CREATE TABLE IF NOT EXISTS memory (key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID');
     const saved = this.recall('lessons');
-    this.#counts = new Map(Object.entries(saved?.counts ?? measured));
+    this.#counts = new Map(Object.entries(measured).flatMap(([key, rows]) => rows.map(([horizon, wins, losses]) => [`${key} ${horizon}`, [wins, losses]])));
+    for (const [key, row] of Object.entries(saved?.counts ?? {})) this.#counts.set(key, row); // setups newer than the last lesson keep what was measured
     this.#learnedUntil = saved?.until ?? null;
   }
 
@@ -70,5 +71,20 @@ export class Memory {
     let wins = 0, losses = 0;
     for (const [key, [w, l]] of this.#counts) if (key.startsWith(`${setup} ${market} ${periodS} `)) { wins += w; losses += l; }
     return [wins, losses];
+  }
+
+  /** All setups with their results on a market over every timeframe and expiry: [id, wins, losses], the one that wins most often first. */
+  ranking(market) {
+    const sums = new Map();
+    for (const [key, [w, l]] of this.#counts) {
+      const [setup, where] = key.split(' ');
+      if (where !== market) continue;
+      const sum = sums.get(setup) ?? [setup, 0, 0];
+      sum[1] += w;
+      sum[2] += l;
+      sums.set(setup, sum);
+    }
+    const share = ([, wins, losses]) => wins / (wins + losses);
+    return [...sums.values()].filter(([, wins, losses]) => wins + losses).sort((a, b) => share(b) - share(a));
   }
 }

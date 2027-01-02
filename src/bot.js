@@ -5,6 +5,7 @@ import { Advisor } from './ai/advisor.js';
 import { Gemini } from './ai/gemini.js';
 import { Analyst } from './analysis/analyst.js';
 import { ClockWatch } from './analysis/clock.js';
+import { Experience } from './analysis/experience.js';
 import { Journal } from './analysis/journal.js';
 import { Memory } from './analysis/memory.js';
 import { ReturnWatch } from './analysis/returns.js';
@@ -18,7 +19,7 @@ import { Telegram } from './telegram/api.js';
 import { SignalBot } from './telegram/bot.js';
 
 export class Bot {
-  feed; recorder; archive; returns; clock; journal; memory; analyst;
+  feed; recorder; archive; returns; clock; journal; memory; experience; analyst;
   #teacher; #telegram; #gemini;
   #talk = null; // the Telegram side; null without a token
 
@@ -36,9 +37,10 @@ export class Bot {
     this.recorder = new Recorder({ ...common, feed: this.feed, archive: this.archive });
     this.memory = new Memory({ sql, measured });
     this.journal = new Journal({ sql, recorder: this.recorder, now });
+    this.experience = new Experience({ memory: this.memory, past: () => this.journal.last(1000) });
     this.returns = new ReturnWatch({ ...common, sql, feed: this.feed, recorder: this.recorder, seed: walks });
     this.clock = new ClockWatch({ sql, feed: this.feed, now, ...timetable });
-    this.analyst = new Analyst({ feed: this.feed, recorder: this.recorder, returns: this.returns, clock: this.clock, memory: this.memory, now });
+    this.analyst = new Analyst({ feed: this.feed, recorder: this.recorder, returns: this.returns, clock: this.clock, memory: this.memory, experience: this.experience, now });
     this.#teacher = new Teacher({ ...common, feed: this.feed, recorder: this.recorder, memory: this.memory });
     this.#gemini = new Gemini({ ...common, key: secrets.GEMINI_API_KEY?.trim(), fetch });
     const token = secrets.TELEGRAM_BOT_TOKEN?.trim();
@@ -46,7 +48,7 @@ export class Bot {
     this.#telegram = new Telegram({ ...common, token, fetch, offset: { load: () => this.memory.recall('telegram'), save: offset => this.memory.remember('telegram', offset) } });
     this.#talk = new SignalBot({
       ...common, telegram: this.#telegram, gemini: this.#gemini, advisor: new Advisor(this.#gemini), ownerId: secrets.TELEGRAM_OWNER_ID?.trim(),
-      analyst: this.analyst, returns: this.returns, journal: this.journal, memory: this.memory, feed: this.feed,
+      analyst: this.analyst, returns: this.returns, journal: this.journal, memory: this.memory, experience: this.experience, feed: this.feed,
     });
   }
 

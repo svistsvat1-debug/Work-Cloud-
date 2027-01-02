@@ -1,7 +1,8 @@
 // The bot as its owner sees it: buttons, signals that come by themselves, results, settings.
 
+import { isProven } from '../analysis/analyst.js';
 import { SETUPS } from '../analysis/setups.js';
-import { FRAMES } from '../analysis/technical.js';
+import { FRAMES, SECONDS } from '../analysis/technical.js';
 import { PRINCIPLES } from '../knowledge/principles.js';
 import { FAMILIES, SETUP_RULES } from '../knowledge/rules.js';
 import { describe } from '../ai/advisor.js';
@@ -14,10 +15,8 @@ const MINUTE = 60_000;
 const DAY = 86_400_000;
 const WORTH = 0.02; // a strong signal is offered from an average profit of 2% of the stake; less is not worth the risk
 const EVENTS = ['clock', 'news']; // kinds of signals whose minute is known in advance
-const ASKED = [[['🔁 Інший сигнал', 'signal'], ['📅 Розклад', 'plan']]]; // buttons of a signal that was asked for
 const AHEAD = [2 * MINUTE, 5.5 * MINUTE]; // they are announced that long before it: time to open the terminal
 const SOON = 20 * MINUTE; // an event so near is a better answer than a technical signal
-const SHORTLIST = 6; // technical candidates that Gemini chooses from
 const SILENT_AFTER = 15 * MINUTE; // quotes, or the whole bot, may be missing that long before the owner is told
 const AT_ONCE = 5; // automatic signals in one minute
 const BAD_LUCK = { signals: 12, deviations: 2.5 }; // so many closed signals, so far below the promise: that is no accident any more
@@ -26,26 +25,42 @@ const CALENDAR_SHORT = 30 * DAY; // the calendar of news must be longer, otherwi
 const DEFAULTS = { zone: 'Europe/Kyiv', auto: true, minChance: 0.6, minPayout: 70, quiet: [23, 7], morning: true, ai: true };
 const CHOICES = { minChance: [0.55, 0.58, 0.6, 0.65, 0.7, 0.75], minPayout: [50, 60, 70, 80, 85, 90], quiet: [null, [23, 7], [22, 8], [0, 9]] };
 
-const MENU = [['📈 Сигнал', '📅 Розклад'], ['📊 Статистика', '💱 Пари'], ['📚 Правила', '⚙️ Налаштування']];
-const COMMANDS = {
-  '📈 Сигнал': 'signal', '📅 Розклад': 'plan', '📊 Статистика': 'stats', '💱 Пари': 'pairs', '📚 Правила': 'rules', '⚙️ Налаштування': 'settings',
+/**
+ * How long an option may last, in seconds. The main button takes the best of everything that there is time to open by hand;
+ * the others are for whoever wants to choose the time. `again`: minutes before the same pair may be given once more.
+ */
+const MODES = {
+  signal: { from: 180, to: 14_400, again: 30 },
+  turbo: { from: 15, to: 30, again: 2 },
+  scalp: { from: 60, to: 300, again: 10 },
+  short: { from: 300, to: 1800, again: 30 },
+  long: { from: 2700, to: 14_400, again: 30 },
 };
+
+const COMMANDS = {
+  '📈 Сигнал': 'signal', '📅 Розклад': 'plan', '🚀 Турбо 15–30 с': 'turbo', '⚡️ Скальпінг 1–5 хв': 'scalp', '⏱ Короткі 5–30 хв': 'short', '🕰 Довгі 1–4 год': 'long',
+  '📊 Статистика': 'stats', '💱 Пари': 'pairs', '📚 Правила': 'rules', '⚙️ Налаштування': 'settings',
+};
+const MENU = say.pairs(Object.keys(COMMANDS), 2);
 const DESCRIPTIONS = [
-  ['signal', 'Найкращий сигнал зараз'], ['plan', 'Найближчі сильні моменти'], ['stats', 'Чесна статистика сигналів'],
-  ['pairs', 'Пари й виплати'], ['rules', 'База знань'], ['settings', 'Налаштування'],
+  ['signal', 'Найкращий сигнал зараз'], ['turbo', 'Угода на 15–30 секунд'], ['scalp', 'Угода на 1–5 хвилин'], ['short', 'Угода на 5–30 хвилин'], ['long', 'Угода від 45 хвилин до 4 годин'],
+  ['plan', 'Найближчі сильні моменти'], ['stats', 'Чесна статистика сигналів'], ['pairs', 'Пари й виплати'], ['rules', 'База знань'], ['settings', 'Налаштування'],
 ];
+const VERSION = 2; // of the keyboard and the commands: when it grows, the owner gets the new ones together with say.UPDATE
+/** Buttons under a signal; whoever has asked for it can ask for another one. */
+const buttonsOf = ({ id, details: { asked } }) => [[['🔍 Чому', `why:${id}`], ...(asked ? [['🔁 Інший сигнал', asked in MODES ? asked : 'signal']] : [])]];
 
 export class SignalBot {
-  #telegram; #gemini; #advisor; #analyst; #returns; #journal; #memory; #feed; #now; #log; #ownerId;
+  #telegram; #gemini; #advisor; #analyst; #returns; #journal; #memory; #experience; #feed; #now; #log; #ownerId;
   #settings; #owner;
   #busy = false; // one search for a signal at a time
-  #waiting = null; // { chat, message }: a signal was asked for before there were candles to analyse
-  #given = new Map(); // symbol -> when a technical signal on it was given: the next one will be about another pair
+  #waiting = null; // { chat, mode, message }: a signal was asked for before there were candles to analyse
+  #given = new Map(); // symbol -> until when signals without an advantage are about other pairs
   #brokenSince = null;
   #alarmed = false;
 
   /** @param {{ ownerId?: string }} options ownerId: Telegram id of the owner; without it the owner is whoever presses Start first */
-  constructor({ telegram, gemini, advisor, analyst, returns, journal, memory, feed, ownerId, now = Date.now, log = () => {} }) {
+  constructor({ telegram, gemini, advisor, analyst, returns, journal, memory, experience, feed, ownerId, now = Date.now, log = () => {} }) {
     this.#telegram = telegram;
     this.#gemini = gemini;
     this.#advisor = advisor;
@@ -53,6 +68,7 @@ export class SignalBot {
     this.#returns = returns;
     this.#journal = journal;
     this.#memory = memory;
+    this.#experience = experience;
     this.#feed = feed;
     this.#ownerId = ownerId ? Number(ownerId) : null;
     this.#now = now;
@@ -70,11 +86,12 @@ export class SignalBot {
   async minute() {
     await this.#quotesAreBack();
     if (this.#owner) await this.#countDown();
-    const settled = await this.#journal.settle();
+    const settled = await this.#journal.settle(), lessons = settled.map(signal => this.#experience.learn(signal));
     if (!this.#owner) return;
+    await this.#introduce();
     await this.#admitAbsence();
-    for (const signal of settled) await this.#tellResult(signal);
-    for (const kind of new Set(settled.map(signal => signal.kind))) if (kind !== 'technical') await this.#checkPromise(kind);
+    for (const [i, signal] of settled.entries()) await this.#tellResult(signal, lessons[i]);
+    for (const kind of new Set(settled.map(signal => signal.kind))) if (isProven(kind)) await this.#checkPromise(kind);
     await this.#tellReturns();
     if (this.#settings.auto) {
       await this.#tellEvents();
@@ -86,9 +103,9 @@ export class SignalBot {
   /** Called every minute after new candles have been stored: whoever asked too early gets the signal now. */
   async loaded() {
     if (!this.#waiting || this.#busy || !this.#analyst.ready().length) return;
-    const { chat, message } = this.#waiting;
+    const { chat, mode, message } = this.#waiting;
     this.#waiting = null;
-    await this.#signal(chat, message);
+    await this.#signal(chat, mode, message);
   }
 
   /** Called instead of minute() when the quotes could not be had. */
@@ -105,6 +122,18 @@ export class SignalBot {
     if (!this.#alarmed) return;
     this.#alarmed = false;
     await this.#tell('✅ Котировки знову є, працюю далі.');
+  }
+
+  /** An update can bring new buttons, and the old keyboard stays in the chat until a new one is sent. */
+  async #introduce() {
+    if (this.#memory.recall('version') === VERSION) return;
+    await this.#telegram.send(this.#owner.chat, say.UPDATE, { keyboard: MENU, silent: this.#isQuiet() });
+    this.#showCommands();
+  }
+
+  #showCommands() {
+    this.#memory.remember('version', VERSION);
+    this.#telegram.call('setMyCommands', { commands: DESCRIPTIONS.map(([command, description]) => ({ command, description })) }).catch(() => {});
   }
 
   /** Somebody, most likely the free plan of Cloudflare, can switch the whole bot off: there were no signals, and the owner should know why. */
@@ -125,7 +154,7 @@ export class SignalBot {
       const sure = await this.#analyst.confirm(candidate).catch(() => null);
       if (!sure || !isDue(sure)) continue;
       const signal = this.#writeDown(sure);
-      const message = await this.#tell(say.signalText(signal, sure.asset, this.#settings), { silent: this.#isQuiet() });
+      const message = await this.#tell(say.signalText(signal, sure.asset, this.#settings), { silent: this.#isQuiet(), buttons: buttonsOf(signal) });
       this.#journal.note(signal.id, { message });
       await this.#showChart(this.#owner.chat, message, sure);
       await this.#addOpinion(signal, sure, message);
@@ -137,7 +166,7 @@ export class SignalBot {
     const told = [];
     for (const event of this.#nextEvents(...AHEAD)) {
       const signal = this.#writeDown(event);
-      const message = await this.#tell(say.signalText(signal, event.asset, { ...this.#settings, now: this.#now() }), { silent: this.#isQuiet() });
+      const message = await this.#tell(say.signalText(signal, event.asset, { ...this.#settings, now: this.#now() }), { silent: this.#isQuiet(), buttons: buttonsOf(signal) });
       this.#journal.note(signal.id, { message });
       told.push([signal, event, message]);
     }
@@ -148,11 +177,11 @@ export class SignalBot {
   async #countDown() {
     const now = this.#now();
     for (const signal of this.#journal.open()) {
-      const { message, opinion, asked, over } = signal.details;
+      const { message, opinion, over } = signal.details;
       if (!EVENTS.includes(signal.kind) || !message || over) continue;
       if (say.isOver(signal, now)) this.#journal.note(signal.id, { over: true });
       const text = say.signalText(signal, this.#asset(signal), { ...this.#settings, now, opinion });
-      await this.#telegram.edit(this.#owner.chat, message, text, asked ? ASKED : []).catch(error => this.#log(error.message));
+      await this.#telegram.edit(this.#owner.chat, message, text, buttonsOf(signal)).catch(error => this.#log(error.message));
     }
   }
 
@@ -166,15 +195,14 @@ export class SignalBot {
 
   /** The signal is already there; the opinion of Gemini is added to it when it comes. */
   async #addOpinion(signal, candidate, message) {
-    const opinion = await this.#opinion([candidate]);
+    const opinion = await this.#opinion(candidate);
     if (!opinion) return;
     this.#journal.note(signal.id, { opinion });
-    await this.#telegram.edit(this.#owner.chat, message, say.signalText(signal, candidate.asset, { ...this.#settings, now: this.#now(), opinion }));
+    await this.#telegram.edit(this.#owner.chat, message, say.signalText(signal, candidate.asset, { ...this.#settings, now: this.#now(), opinion }), buttonsOf(signal));
   }
 
-  async #tellResult(signal) {
-    const asset = this.#asset(signal);
-    await this.#tell(say.resultText(signal, asset, this.#journal.stats(signal.kind)), { replyTo: signal.details.message, silent: this.#isQuiet() });
+  async #tellResult(signal, lesson) {
+    await this.#tell(say.resultText(signal, this.#asset(signal), this.#journal.stats(signal.kind), lesson), { replyTo: signal.details.message, silent: this.#isQuiet() });
   }
 
   /** An advantage may end one day. When strong signals of a kind win clearly less often than promised, the owner is warned, at most once a week. */
@@ -230,7 +258,7 @@ export class SignalBot {
     if ((this.#owner && !this.#ownerId) || !text?.startsWith('/start')) return false;
     this.#owner = { id: from.id, chat: chat.id, since: this.#now() };
     this.#memory.remember('owner', this.#owner);
-    this.#telegram.call('setMyCommands', { commands: DESCRIPTIONS.map(([command, description]) => ({ command, description })) }).catch(() => {});
+    this.#showCommands();
     return true;
   }
 
@@ -241,9 +269,9 @@ export class SignalBot {
       case 'start': case 'help':
         await this.#telegram.send(chat, say.HELLO, { keyboard: MENU });
         return send(say.zonesMenu(this.#now()));
-      case 'signal': return this.#signal(chat);
+      case 'signal': case 'turbo': case 'scalp': case 'short': case 'long': return this.#signal(chat, command);
       case 'plan': return this.#telegram.send(chat, this.#plan());
-      case 'stats': return this.#telegram.send(chat, this.#stats());
+      case 'stats': return this.#telegram.send(chat, this.#stats(), { buttons: [[['🧠 Чого я навчився', 'learned'], ['🏆 Рейтинг', 'rating']]] });
       case 'pairs': return this.#telegram.send(chat, say.pairsText(this.#feed.active(), this.#now(), this.#settings.zone));
       case 'rules': return send(say.rulesMenu());
       case 'settings': return send(this.#settingsMenu());
@@ -259,8 +287,14 @@ export class SignalBot {
     const show = ({ text, buttons }) => this.#telegram.edit(chat, message.message_id, text, buttons);
     const [action, value] = [data.split(':')[0], data.slice(data.indexOf(':') + 1)];
     switch (action) {
-      case 'signal': return this.#signal(chat);
+      case 'signal': case 'turbo': case 'scalp': case 'short': case 'long': return this.#signal(chat, action);
       case 'plan': return this.#telegram.send(chat, this.#plan());
+      case 'why': {
+        const signal = this.#journal.get(Number(value));
+        return signal && this.#telegram.send(chat, say.whyText(signal, this.#asset(signal), this.#settings), { replyTo: message.message_id });
+      }
+      case 'learned': return this.#telegram.send(chat, say.learnedText(this.#experience.summary(), this.#lessons(), this.#settings));
+      case 'rating': return this.#telegram.send(chat, say.ratingText({ otc: this.#memory.ranking('otc'), real: this.#memory.ranking('real') }));
       case 'rules': return show(say.rulesMenu());
       case 'principle': return PRINCIPLES[value] && show({ text: say.principleText(value), buttons: [[['‹ До бази знань', 'rules']]] });
       case 'family': return FAMILIES[value] && show(say.familyMenu(value, SETUPS));
@@ -283,31 +317,32 @@ export class SignalBot {
 
   // The signal
 
-  async #signal(chat, message = null) {
+  /** @param {string} mode a key of MODES. The signal goes out at once; what Gemini thinks of it and the picture come after it. */
+  async #signal(chat, mode, message = null) {
     if (this.#busy) return this.#telegram.send(chat, '⏳ Уже рахую, зачекай кілька секунд.');
     this.#busy = true;
-    let chart = null;
+    let candidate, signal, show;
     try {
       const pairs = this.#analyst.ready(this.#settings.minPayout).length, early = !this.#analyst.ready().length;
-      const search = early ? '⏳ Я щойно запустився й завантажую свічки. Сигнал пришлю сам – за хвилину чи дві.' : `🔎 Перевіряю ${pairs} ${say.plural(pairs, 'пару', 'пари', 'пар')} на п’яти таймфреймах…`;
+      const search = early ? '⏳ Я щойно запустився й завантажую свічки. Сигнал пришлю сам – за хвилину чи дві.' : `🔎 Перевіряю ${pairs} ${say.plural(pairs, 'пару', 'пари', 'пар')} на ${mode === 'turbo' ? '5-секундних свічках' : 'п’яти таймфреймах'}…`;
       if (message) await this.#telegram.edit(chat, message, search); else message = await this.#telegram.send(chat, search);
-      const found = await this.#findStrong() ?? (early ? null : await this.#findSetup(text => this.#telegram.edit(chat, message, text)));
-      if (!found) {
-        if (early) { this.#waiting = { chat, message }; return; }
-        return await this.#telegram.edit(chat, message, 'Зараз жодна пара з потрібною виплатою не показує сетапу. Спробуй за кілька хвилин.', [[['🔁 Ще раз', 'signal'], ['📅 Розклад', 'plan']]]);
+      candidate = await this.#findStrong(mode) ?? (early ? null : await this.#findSetup(mode));
+      if (!candidate) {
+        if (early) { this.#waiting = { chat, mode, message }; return; }
+        return await this.#telegram.edit(chat, message, 'Зараз жодна пара з потрібною виплатою не показує сетапу на такий час. Спробуй за кілька хвилин.', [[['🔁 Ще раз', mode], ['📅 Розклад', 'plan']]]);
       }
-      const { candidate, opinion } = found;
-      const signal = this.#writeDown(candidate, { message, asked: true, ...(opinion ? { opinion } : {}) });
-      const next = candidate.kind === 'technical' ? this.#nextStrong()[0] : null;
-      const show = thought => this.#telegram.edit(chat, message, say.signalText(signal, candidate.asset, { ...this.#settings, now: this.#now(), opinion: thought, next }), ASKED);
-      await show(opinion);
-      if (!EVENTS.includes(candidate.kind)) chart = this.#showChart(chat, message, candidate);
-      if (candidate.kind !== 'technical') {
-        const thought = await this.#opinion([candidate]);
-        if (thought) { this.#journal.note(signal.id, { opinion: thought }); await show(thought); }
-      }
+      signal = this.#writeDown(candidate, { message, asked: mode });
+      const next = isProven(candidate.kind) ? null : this.#nextStrong()[0];
+      show = opinion => this.#telegram.edit(chat, message, say.signalText(signal, candidate.asset, { ...this.#settings, now: this.#now(), opinion, next }), buttonsOf(signal));
+      await show(null);
     } finally {
       this.#busy = false;
+    }
+    const chart = EVENTS.includes(candidate.kind) ? null : this.#showChart(chat, message, candidate);
+    const opinion = mode === 'turbo' ? null : await this.#opinion(candidate); // it would come after the option has closed
+    if (opinion) {
+      this.#journal.note(signal.id, { opinion });
+      await show(opinion);
     }
     await chart;
   }
@@ -332,40 +367,37 @@ export class SignalBot {
   }
 
   /** A return that is due now, or an event that is about to come: for whoever asks, a small advantage is better than none. */
-  async #findStrong() {
-    const [event] = this.#nextEvents(MINUTE, SOON, 0).sort((a, b) => b.value - a.value);
-    return event ? { candidate: event } : this.#findReturn();
+  async #findStrong(mode) {
+    const { from, to } = MODES[mode], fits = ({ expiry }) => mode === 'signal' || (expiry >= from && expiry <= to);
+    const [event] = this.#nextEvents(MINUTE, SOON, 0).filter(fits).sort((a, b) => b.value - a.value);
+    return event ?? this.#findReturn(fits);
   }
 
-  async #findReturn() {
+  async #findReturn(fits) {
     const open = new Set(this.#journal.open().map(({ symbol }) => symbol));
-    for (const candidate of this.#analyst.returns().slice(0, AT_ONCE)) {
+    for (const candidate of this.#analyst.returns().filter(fits).slice(0, AT_ONCE)) {
       if (candidate.value < WORTH) return null;
       if (open.has(candidate.asset.symbol)) continue;
       const sure = await this.#analyst.confirm(candidate).catch(() => null);
-      if (sure?.value >= WORTH) return { candidate: sure };
+      if (sure?.value >= WORTH) return sure;
     }
     return null;
   }
 
-  async #findSetup(progress) {
-    const now = this.#now();
-    for (const [symbol, t] of this.#given) if (now - t > 30 * MINUTE) this.#given.delete(symbol);
-    const all = await this.#analyst.technical({ minPayout: this.#settings.minPayout });
-    const fresh = all.filter(({ asset }) => !this.#given.has(asset.symbol));
-    const shortlist = (fresh.length ? fresh : all).slice(0, SHORTLIST);
-    if (!shortlist.length) return null;
-    if (this.#gemini.on && this.#settings.ai) await progress(`🤖 Сетапи є на ${all.length} парах. Питаю Gemini, котрий із найкращих кращий…`);
-    const opinion = await this.#opinion(shortlist);
-    const candidate = shortlist[opinion?.choice ?? 0];
-    this.#given.set(candidate.asset.symbol, now);
-    await this.#feed.refresh(candidate.asset.symbol).catch(() => {}); // the entry price must be of this second
-    return { candidate, opinion };
+  async #findSetup(mode) {
+    const now = this.#now(), { minPayout } = this.#settings, { from, to, again } = MODES[mode];
+    for (const [symbol, until] of this.#given) if (now > until) this.#given.delete(symbol);
+    const all = await (mode === 'turbo' ? this.#analyst.turbo({ minPayout }) : this.#analyst.technical({ minPayout, from, to }));
+    const candidate = all.find(({ asset }) => !this.#given.has(asset.symbol)) ?? all[0];
+    if (!candidate) return null;
+    this.#given.set(candidate.asset.symbol, now + again * MINUTE);
+    if (mode !== 'turbo') await this.#feed.refresh(candidate.asset.symbol).catch(() => {}); // the entry price must be of this second
+    return candidate;
   }
 
-  async #opinion(candidates) {
+  async #opinion(candidate) {
     if (!this.#settings.ai) return null;
-    const opinion = await this.#advisor.choose(candidates);
+    const opinion = await this.#advisor.judge(candidate);
     return opinion && { ...opinion, model: this.#gemini.usage.model };
   }
 
@@ -376,7 +408,7 @@ export class SignalBot {
       return this.#journal.add({ ...candidate, details: { ...view, others, ...extra } });
     }
     const details = kind === 'return'
-      ? { last: view.last, until: view.until, back: view.back, target: view.target, real: view.real, price: view.price, early: candidate.early }
+      ? { chance: view.chance, last: view.last, until: view.until, back: view.back, target: view.target, real: view.real, price: view.price, early: candidate.early }
       : { trends: view.trends, agree: view.agree, against: view.against };
     return this.#journal.add({ ...candidate, price: this.#feed.last(asset.symbol)[1], details: { ...details, ...extra } });
   }
@@ -391,7 +423,7 @@ export class SignalBot {
     await show(null);
     const candidate = found.back?.value >= WORTH ? found.back : found.technical;
     const chart = this.#showChart(chat, message, candidate ?? { asset });
-    const opinion = candidate && await this.#opinion([candidate]);
+    const opinion = candidate && await this.#opinion(candidate);
     if (opinion) await show(opinion);
     await chart;
   }
@@ -408,7 +440,7 @@ export class SignalBot {
       })),
       'відкриті сигнали': this.#journal.open().map(signal => ({ пара: this.#asset(signal).name, напрямок: signal.side > 0 ? 'вгору' : 'вниз', 'ціна входу': signal.price, закриття: say.clock(signal.closes, zone) })),
       'статистика повернень': this.#journal.stats('return'), 'статистика рухів за годинником': this.#journal.stats('clock'),
-      'статистика угод біля новин': this.#journal.stats('news'), 'статистика технічних': this.#journal.stats('technical'),
+      'статистика угод біля новин': this.#journal.stats('news'), 'статистика технічних': this.#journal.stats('technical'), 'статистика турбо': this.#journal.stats('turbo'),
     };
     const answer = await this.#advisor.answer(text, context).catch(error => `Gemini зараз не відповідає: ${error.message}`);
     await this.#telegram.edit(chat, message, `🤖 ${escape(answer)}`);
@@ -425,12 +457,14 @@ export class SignalBot {
   #stats() {
     return say.statsText({
       stats: Object.fromEntries(Object.keys(say.KINDS).map(kind => [kind, this.#journal.stats(kind)])), open: this.#journal.open().length,
-      lessons: { signals: this.#memory.size(), until: this.#memory.learnedUntil }, health: this.#returns.health(), zone: this.#settings.zone,
+      lessons: this.#lessons(), health: this.#returns.health(), zone: this.#settings.zone,
     });
   }
 
+  #lessons() { return { signals: this.#memory.size(), until: this.#memory.learnedUntil }; }
+
   #rule(id) {
-    return say.ruleText(id, FRAMES.map(({ name, periodS }) => ({ name, otc: this.#memory.total(id, 'otc', periodS), real: this.#memory.total(id, 'real', periodS) })));
+    return say.ruleText(id, [SECONDS, ...FRAMES].map(({ name, periodS }) => ({ name, otc: this.#memory.total(id, 'otc', periodS), real: this.#memory.total(id, 'real', periodS) })));
   }
 
   #settingsMenu() {

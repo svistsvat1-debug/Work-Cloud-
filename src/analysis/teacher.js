@@ -2,7 +2,7 @@
 // and tells the memory how each of them ended. Done pair by pair, a few every minute, so it never delays a signal.
 
 import { toSeries } from './series.js';
-import { Chart } from './setups.js';
+import { Chart } from './chart.js';
 import { FRAMES, learn } from './technical.js';
 
 const HOUR = 3_600_000;
