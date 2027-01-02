@@ -172,7 +172,7 @@ test('кнопки: час, налаштування, правила; вибір
   await say('📊 Статистика');
   assert.match(telegram.last.text, /ще немає закритих/);
   await say('що робити?');
-  assert.match(telegram.last.text, /потрібен ключ Gemini/);
+  assert.match(telegram.last.text, /потрібна AI: .+🔑 Ключі/);
   bot.stop();
   assert.equal(start({ broker, sql }).bot.memory.recall('settings').minChance, 0.65);
 });
@@ -205,14 +205,13 @@ test('кнопка «Сигнал» завжди відповідає, розб�
   telegram.write('📈 Сигнал');
   await pass(5000);
   const answer = telegram.last;
-  assert.ok(/⚪️ <b>/.test(answer.text) || /не показує сетапу/.test(answer.text), answer.text);
-  if (answer.text.includes('⚪️')) {
-    assert.match(answer.text, /^⚪️ <b>\w+ OTC<\/b> · \d\d%\n(⬆️ <b>ВГОРУ|⬇️ <b>ВНИЗ)<\/b>\n⏱ <b>[\d\p{L} ]+<\/b>$/u);
-    assert.equal(bot.journal.open().length, 1);
-    telegram.press('🔍 Чому');
-    await pass(500);
-    assert.match(telegram.last.text, /\n\nТренд: M1 .+\n<b>За: \d+<\/b>\n• M\d+ .+[^]+⏳ Чому .+: .+ зазвичай \d+–\d+ свіч[^]+💰 Виплата 9\d%: у нулі від 52,\d%, тут ≈\d\d%, лише для демо\./);
-  }
+  assert.match(answer.text, /^⚪️ <b>\w+ OTC<\/b> · \d\d%\n(⬆️ <b>ВГОРУ|⬇️ <b>ВНИЗ)<\/b>\n⏱ <b>[\d\p{L} ]+<\/b>\n🧭 Структура \d+ зі 100$/u);
+  assert.equal(bot.journal.open().length, 1);
+  telegram.press('🔍 Чому');
+  await pass(500);
+  const steps = ['1️⃣ <b>Картина', '2️⃣ <b>Місце', '3️⃣ <b>Вхід', '4️⃣ <b>Шлях', '5️⃣ <b>Інструменти', '⏳ <b>Час: ', '💰 Виплата 9'].map(step => telegram.last.text.indexOf(step));
+  assert.ok(steps[0] > 0 && steps.every((at, i) => !i || at > steps[i - 1]), `розбір іде кроками трейдера:\n${telegram.last.text}`);
+  assert.match(telegram.last.text, /у нулі від 52,\d%, тут ≈\d\d%, лише для демо\./);
   telegram.write('eur/usd');
   await pass(5000);
   assert.match(telegram.last.text, /💱 <b>EURUSD OTC<\/b>/);
@@ -299,6 +298,6 @@ test('неправильний токен: бот працює далі й по�
   const { bot, cycle } = start({ broker: new FakeBroker({ pairs: PAIRS }), telegram });
   await cycle();
   assert.match(bot.problems().telegram, /токен більше не діє/);
-  assert.match(bot.problems().gemini, /ще немає ключа/);
+  assert.match(bot.problems().ai, /ще немає ключа/);
   assert.equal(bot.feed.active().length, 3);
 });

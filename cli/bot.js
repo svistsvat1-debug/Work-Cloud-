@@ -2,6 +2,7 @@
 // The keys are read from the environment or from the file .dev.vars (never commit it):
 //   TELEGRAM_BOT_TOKEN=...
 //   GEMINI_API_KEY=...
+//   DEEPSEEK_API_KEY=...    (or a key of Groq or OpenRouter)
 
 import { existsSync } from 'node:fs';
 import { loadEnvFile } from 'node:process';
@@ -20,8 +21,8 @@ let shown = '';
 for (;;) {
   try {
     await bot.update();
-    const { telegram, gemini } = bot.problems(), { known, total } = bot.returns.progress();
-    const state = [`пар: ${bot.feed.active().length}`, `історія повернень: ${known} з ${total}`, `Telegram: ${telegram ?? 'працює'}`, `Gemini: ${gemini ?? 'працює'}`].join(' · ');
+    const { telegram, ai } = bot.problems(), { known, total } = bot.returns.progress();
+    const state = [`пар: ${bot.feed.active().length}`, `історія повернень: ${known} з ${total}`, `Telegram: ${telegram ?? 'працює'}`, `AI: ${ai ?? 'працює'}`].join(' · ');
     if (state !== shown) say(shown = state);
     await bot.work();
   } catch (error) {

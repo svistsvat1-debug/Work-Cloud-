@@ -110,7 +110,7 @@ test('про подію бот попереджає за п’ять хвили�
   telegram.press('🔍 Чому');
   await pass(500);
   assert.match(telegram.last.text, /Щодня в будні о цій порі пара найчастіше йде вниз: так було 4\d\d з 602 разів, за останні 60 – 4\d з 60\. Банки фіксують курс\./);
-  assert.match(telegram.last.text, /так само ходять: USDCHF ⬆️[^]+обери закриття о 14:12[^]+тривалість – 2 хвилини – і натисни рівно о 14:10:00/);
+  assert.match(telegram.last.text, /так само ходять: USDCHF ⬆️[^]+«Flag»[^]+рівно о <b>14:12<\/b>[^]+тривалість – 2 хвилини – і натисни рівно о 14:10:00/);
   const isIt = said => /^🟢 <b>CHFJPY<\/b>/.test(said), now = () => telegram.texts.find(isIt).split('\n')[3];
   await run(EVENT - MINUTE + 5000);
   assert.equal(now(), '⏰ Відкрий о <b>14:10:00</b>, за 1 хвилину', 'відлік іде в тому самому повідомленні');

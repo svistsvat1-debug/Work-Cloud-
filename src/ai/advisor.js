@@ -1,5 +1,6 @@
-// What the bot asks Gemini: a second opinion on a signal and answers to the owner's questions.
-// Gemini sees exactly what the bot has found and the rules of the knowledge base, and nothing about the owner.
+// What the bot asks the minds (see mind.js): an analysis of their own of the clearest pairs, a second opinion on a strong
+// signal and answers to the owner's questions. They see exactly what the bot sees and the rules of the knowledge base, and
+// nothing about the owner.
 
 import { breakEven } from '../analysis/analyst.js';
 import { PRINCIPLES } from '../knowledge/principles.js';
@@ -23,38 +24,118 @@ const OPINION = {
   propertyOrdering: ['verdict', 'reason', 'risk'],
 };
 
-export class Advisor {
-  #gemini;
+const ANALYST = `Ти – досвідчений трейдер. Перед тобою графіки кількох пар Pocket Option. Розбери кожну сам, за цією системою, і не підлаштовуйся ні під кого:
+1. Картина: структура на D1, H4, H1 – вищі чи нижчі максимуми й мінімуми, наскільки чітко.
+2. Місце: M30 і M15 – імпульс чи корекція, чи стоїть ціна біля зони або рівня, дешево чи дорого в діапазоні.
+3. Вхід: чи розвернулись M5, M3, M1 у потрібний бік, чи зняли стопи.
+4. Шлях: чи є місце до найближчої перешкоди.
+5. Інструменти (свічки, індикатори) – лише наприкінці, вони нічого не вирішують самі.
+Якщо картина нечітка, так і скажи: «не бачу». Не вигадуй того, чого немає в даних. Пиши українською, дуже коротко.
 
-  constructor(gemini) { this.#gemini = gemini; }
+ПРАВИЛА
+${['structure', 'timeframes', 'levels', 'smart', 'closing', 'expiry'].map(id => `• ${PRINCIPLES[id].name}. ${PRINCIPLES[id].text.join(' ')}`).join('\n').replace(/\{(\d\d:\d\d)\}/g, '$1 UTC')}`;
+
+const WAYS = { вгору: 1, вниз: -1, 'не бачу': 0 };
+const ANALYSIS = {
+  type: 'object',
+  properties: {
+    pairs: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          number: { type: 'integer', description: 'номер пари із запиту' },
+          direction: { type: 'string', enum: Object.keys(WAYS) },
+          confidence: { type: 'integer', description: 'від 1 до 10: наскільки чітка картина' },
+          entry: { type: 'string', enum: ['добра', 'погана'], description: 'точка входу просто зараз' },
+          reason: { type: 'string', description: 'головна причина, до 15 слів' },
+        },
+        required: ['number', 'direction', 'confidence', 'entry', 'reason'],
+      },
+    },
+  },
+  required: ['pairs'],
+};
+const BAD_ENTRY = 0.3; // of a whole vote
+
+export class Advisor {
+  #minds;
+
+  /** @param {import('./mind.js').Mind[]} minds the one that is asked first comes first */
+  constructor(minds) { this.#minds = minds; }
+
+  get on() { return this.#minds.some(({ on }) => on); }
+  /** Names of the minds there are, and the first trouble when none of them works. */
+  get names() { return this.#minds.filter(({ on }) => on).map(({ name }) => name); }
+  get problem() {
+    const minds = this.#minds.filter(({ on }) => on);
+    return minds.length && minds.every(({ problem }) => problem) ? minds[0].problem : null;
+  }
 
   /**
-   * What Gemini thinks of a candidate of the analyst.
-   * @returns {Promise<{ verdict: string, reason: string, risk: string } | null>} null when there is no answer
+   * Every mind looks at the same pairs by itself and at the same time.
+   * @param {{ side: 1 | -1, sight: object }[]} candidates sight: see Analyst.sight(); the side is never told to the minds
+   * @returns {Promise<{ name: string, model: string, side: 1 | 0 | -1, confidence: number, entry: boolean, reason: string }[][]>} for every
+   *   candidate the opinions of those who have answered in time
+   */
+  async analyse(candidates, timeoutMs) {
+    const prompt = candidates.map(({ sight }, i) => `ПАРА ${i + 1}\n${JSON.stringify(sight)}`).join('\n\n');
+    const answers = await Promise.all(this.#minds.filter(({ on }) => on).map(async mind => {
+      const { pairs } = await mind.ask({ system: ANALYST, prompt, schema: ANALYSIS, timeoutMs }).catch(() => ({})); // what went wrong is kept in mind.problem
+      return { mind, model: mind.usage.model, pairs: Array.isArray(pairs) ? pairs : [] };
+    }));
+    return candidates.map((_, i) => answers.flatMap(({ mind: { name }, model, pairs }) => {
+      const found = pairs.find(({ number }) => Number(number) === i + 1);
+      if (!(found?.direction in WAYS)) return [];
+      return [{ name, model, side: WAYS[found.direction], confidence: Math.min(10, Math.max(1, Math.round(Number(found.confidence)) || 1)), entry: found.entry !== 'погана', reason: short(found.reason, 200) }];
+    }));
+  }
+
+  /**
+   * What a mind thinks of a candidate of the analyst.
+   * @returns {Promise<{ verdict: string, reason: string, risk: string, name: string, model: string } | null>} null when there is no answer
    */
   async judge(candidate) {
-    if (!this.#gemini.on) return null;
     const { view } = candidate, setups = new Set([...view.agree ?? [], ...view.against ?? []].map(({ id }) => id));
     const prompt = [
       `Оціни цей сигнал.\n${JSON.stringify(describe(candidate))}`,
       setups.size ? `ЩО ОЗНАЧАЮТЬ ЦІ СЕТАПИ\n${[...setups].map(id => `• ${SETUP_RULES[id].name}: ${SETUP_RULES[id].text}`).join('\n')}` : '',
     ].join('\n\n');
     try {
-      const { verdict, reason, risk } = await this.#gemini.ask({ system: ROLE, prompt, schema: OPINION });
-      return OPINION.properties.verdict.enum.includes(verdict) ? { verdict, reason: short(reason, 400), risk: short(risk, 250) } : null;
+      const { answer: { verdict, reason, risk }, name, model } = await this.#ask({ system: ROLE, prompt, schema: OPINION });
+      return OPINION.properties.verdict.enum.includes(verdict) ? { verdict, reason: short(reason, 400), risk: short(risk, 250), name, model } : null;
     } catch {
-      return null; // the signal does not wait for Gemini; the reason is kept in gemini.problem
+      return null; // the signal does not wait for it; the reason is kept in mind.problem
     }
   }
 
   /** Answers a question of the owner. `context`: what the bot knows right now. */
   async answer(question, context) {
-    const text = await this.#gemini.ask({
+    const { answer } = await this.#ask({
       system: `${ROLE}\n\nВідповідай звичайним текстом без розмітки, до 900 символів.`,
       prompt: `ЩО БОТ БАЧИТЬ ЗАРАЗ\n${JSON.stringify(context)}\n\nПИТАННЯ ВЛАСНИКА\n${question}`,
     });
-    return short(text, 3000);
+    return short(answer, 3000);
   }
+
+  /** The first mind that answers. */
+  async #ask(request) {
+    let last = new Error('немає жодної AI');
+    for (const mind of this.#minds.filter(({ on }) => on)) {
+      try {
+        return { answer: await mind.ask(request), name: mind.name, model: mind.usage.model };
+      } catch (error) {
+        last = error;
+      }
+    }
+    throw last;
+  }
+}
+
+/** How much the minds stand for a side: from -1, all are sure of the other one, to 1. */
+export function support(opinions, side) {
+  const votes = opinions.map(({ side: way, confidence, entry }) => side * way * confidence / 10 - (entry ? 0 : BAD_ENTRY));
+  return votes.length ? Math.max(-1, votes.reduce((sum, x) => sum + x, 0) / votes.length) : 0;
 }
 
 const percent = x => Math.round(x * 1000) / 10;
@@ -90,6 +171,6 @@ export function describe({ kind, asset, expiry, side, chance, view }) {
   });
   return {
     ...common, тип: 'технічний', тренд: Object.fromEntries(view.trends.map(({ name, side: direction }) => [name, direction ? way(direction) : 'немає'])),
-    за: view.agree.map(setup), проти: view.against.map(setup),
+    ...(view.scenario ? { 'чіткість структури зі 100': Math.round(view.points) } : {}), за: view.agree.slice(0, 8).map(setup), проти: view.against.slice(0, 8).map(setup),
   };
 }

@@ -6,17 +6,19 @@
 //  - `news`: real pairs sink right before scheduled news and come back right after it (see clock.js);
 //  - `boomerang`: a real pair comes back after a candle far too big for its chart (see boomerang.js).
 // The others have none. On OTC quotes they win as often as a coin does:
-//  - `technical`: classic setups on all timeframes, for options from a minute to four hours;
-//  - `turbo`: the same on candles of five seconds, for options of 15 and 30 seconds.
+//  - `technical`: the pair whose structure is the clearest on all timeframes, for options from a minute to four hours (see trader.js);
+//  - `turbo`: setups on candles of five seconds, for options of 15 and 30 seconds.
 
 import { breakEvenWinRate, isTraded } from '../po/market.js';
 import { PERIODS } from '../quotes/history.js';
 import * as boomerang from './boomerang.js';
 import { toSeries } from './series.js';
 import { Chart, strongestLevels } from './chart.js';
+import { MOVE_OF_SCENARIO, bestTime, windowOf } from './expiry.js';
 import { readFrame } from './map.js';
+import { lookBack } from './past.js';
 import { review, stepOf, wayOf } from './review.js';
-import { ANALYSED, FIRST, LOOK, examine, survey } from './technical.js';
+import { ANALYSED, FEWEST, FIRST, LOOK, examine, examineQuick, survey } from './technical.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -31,16 +33,24 @@ const CANDLES = 1000;
 const CANDLES_AT_ONCE = 450; // for a pair whose candles are not stored yet: more of them would take half a minute
 const DRAWN = 80; // candles in a picture
 const TURBO = { expiries: [15, 30], pairs: 30 }; // so many of the best payouts are looked at: their quotes must be of this very second
-const AGREES = 0.004; // what one more confirmation is worth, in average profit: less than 1% of payout
-const [M1, M5, M15, H1, H4] = LOOK.usual;
+const AGREES = 0.004; // turbo: what one more confirmation is worth, in average profit: less than 1% of payout
+const CLEAR = 0.1; // technical: what a hundred points of the trader's system are worth; 20 points, a much clearer picture, weigh as much as 4% of payout
+const [M1, M5, M15, H1, H4] = ['M1', 'M5', 'M15', 'H1', 'H4'].map(wanted => LOOK.usual.find(({ name }) => name === wanted));
+/** By which candles the time of an option is chosen: the first whose `until` it does not exceed, in seconds. */
+const TIMED = [{ ...M1, until: 300 }, { ...M5, until: 1800 }, { ...M15, until: Infinity }];
 const REVIEWED = { short: [M1, M5, M15, H1], long: [M5, M15, H1, H4], until: 900 }; // where the reasons of a loss are looked for; until: seconds of a short option
 const WARM = 450; // candles before the opening
+const SEEN = [M15, M5, M1], SHOWN = 20; // candles that the minds are shown
+const PAST = 3000; // candles in which similar places are looked for
 const PREPARED = 120; // charts a minute that are looked at before anybody asks
+const LIGHT = 0.1; // a chart without setups takes so much of the work of one with them
 
 /** Signals with a measured advantage; the others are for practice. */
 export const isProven = kind => kind !== 'technical' && kind !== 'turbo';
 
 /** What a stake of 1 brings on average. */
+/** How often the pair with the clearest structure went the way of the plan: 51% of 37 747 on real pairs in six years, half on OTC. */
+const baseChance = ({ otc }) => (otc ? 0.5 : 0.51);
 export const expectedValue = (chance, payout) => chance * (1 + payout / 100) - 1;
 
 /** Is it better to wait for a higher payout? What the next minute may add is weighed against the risk that the pair returns in it. */
@@ -180,30 +190,36 @@ export class Analyst {
   }
 
   /**
-   * Technical candidates among the pairs that are ready, the best first: money before all, then how much agrees.
-   * @param {{ minPayout?: number, from?: number, to?: number, limit?: number }} options from, to: how long the option may last, in seconds
+   * Technical candidates among the pairs that are ready, the best first: how clear the picture is, and how much the pair pays.
+   * Every pair has one, so somebody always is the best. Their time is a first guess, see timed().
+   * @param {{ minPayout?: number, from?: number, to?: number }} options from, to: how long the option may last, in seconds
    */
-  async technical({ minPayout = 0, from = 60, to = Infinity, limit = Infinity } = {}) {
+  async technical({ minPayout = 0, from = 60, to = Infinity } = {}) {
     const news = this.#news();
     const pairs = this.ready(minPayout).filter(asset => asset.otc || news.every(release => Math.abs(release - this.#now()) > NEWS_AROUND));
-    return this.#best(pairs, 'technical', asset => this.#expiries(asset, news).filter(expiry => expiry >= from && expiry <= to), limit);
+    return this.#best(pairs, LOOK.usual, asset => this.#expiries(asset, news).filter(expiry => expiry >= from && expiry <= to), (asset, views, options) => this.#clearest(asset, views, options));
   }
 
-  /** The same for options of 15 and 30 seconds: only OTC pairs have them. */
-  async turbo({ minPayout = 0, limit = Infinity } = {}) {
+  /** The same for options of 15 and 30 seconds: only OTC pairs have them, and setups decide. */
+  async turbo({ minPayout = 0 } = {}) {
     const pairs = this.ready(minPayout).filter(({ otc, minExpiry }) => otc && minExpiry <= TURBO.expiries[0]).slice(0, TURBO.pairs);
     const failed = await this.#feed.refreshAll(pairs.map(({ symbol }) => symbol)); // a minute is old for such an option
-    return this.#best(pairs.filter(({ symbol }) => !failed.includes(symbol)), 'turbo', () => TURBO.expiries, limit);
+    return this.#best(pairs.filter(({ symbol }) => !failed.includes(symbol)), LOOK.turbo, () => TURBO.expiries, (asset, views, options) => {
+      const view = examineQuick(views, options);
+      return view.main && this.#candidate('turbo', asset, view, view.main.expiry, view.chance);
+    });
   }
 
-  async #best(pairs, kind, expiriesOf, limit) {
+  /** @param {(asset: object, views: object[], options: object) => object | null} choose makes a candidate of what is seen on the charts */
+  async #best(pairs, frames, expiriesOf, choose) {
     const found = [];
     for (const asset of pairs) {
-      if (this.#isFrozen(asset)) continue;
-      const view = await this.#examine(asset, kind === 'turbo' ? LOOK.turbo : LOOK.usual, expiriesOf(asset)).catch(() => null); // a pair whose candles cannot be had is simply left out
-      if (view?.main) found.push(this.#technical(asset, view, kind));
+      const expiries = expiriesOf(asset);
+      if (!expiries.length || this.#isFrozen(asset)) continue;
+      const candidate = await this.#views(asset, frames).then(views => choose(asset, views, this.#optionsOf(asset, expiries))).catch(() => null); // a pair whose candles cannot be had is simply left out
+      if (candidate) found.push(candidate);
     }
-    return found.sort((a, b) => rank(b) - rank(a)).slice(0, limit);
+    return found.sort((a, b) => rank(b) - rank(a));
   }
 
   /** The broker keeps some pairs on its list although their price has not changed for months. */
@@ -212,19 +228,55 @@ export class Analyst {
     return stored !== null && stored.candles.slice(-60).every(({ h, l }) => h === l);
   }
 
-  #technical(asset, view, kind = 'technical') {
-    const { expiry } = view.main, { side } = view;
-    // On an OTC pair a return may come during any option, so its direction counts for every kind of signal.
+  /** The side and the picture of a pair, see trader.js, with a time that fits the scenario. */
+  #clearest(asset, views, options) {
+    const view = examine(views, options);
+    if (!view) return null;
+    const frame = TIMED.find(({ until }) => options.expiries.at(-1) <= until), window = windowOf(MOVE_OF_SCENARIO[view.scenario], view.side, views.find(({ name }) => name === frame.name).time);
+    const times = options.expiries.filter(expiry => expiry % frame.periodS === 0).map(expiry => ({ horizon: expiry / frame.periodS, chance: 0.5 }));
+    if (!times.length) return null;
+    return this.#candidate('technical', asset, { ...view, time: { frame: frame.name, periodS: frame.periodS, window, times: times.map(({ horizon }) => horizon) } }, bestTime(times, window).horizon * frame.periodS, baseChance(asset));
+  }
+
+  /** On an OTC pair a return may come during any option, so its direction counts for every kind of signal. */
+  #candidate(kind, asset, view, expiry, chance) {
     const pull = asset.otc ? this.#returns.outlook(asset, expiry * 1000) : null;
-    const chance = view.chance + (pull ? side * pull.direction * (pull.chance - 0.5) : 0);
-    return { kind, asset, expiry, side, chance, value: expectedValue(chance, asset.payout), view };
+    if (pull) chance += view.side * pull.direction * (pull.chance - 0.5);
+    return { kind, asset, expiry, side: view.side, chance, value: expectedValue(chance, asset.payout), view };
+  }
+
+  /** Chooses the time of a technical candidate anew: how long the option should last by what the pair did in similar places of its past. */
+  async timed(candidate) {
+    const { asset, side, view } = candidate, { periodS, window, times } = view.time;
+    const closed = await this.#closed(asset, { periodS }, PAST).catch(() => []), past = lookBack(closed, side, times);
+    if (!past) return candidate;
+    const { horizon } = bestTime(past.options, window);
+    return { ...candidate, ...this.#candidate('technical', asset, { ...view, time: { ...view.time, past } }, horizon * periodS, baseChance(asset)) };
+  }
+
+  /** The charts of a pair in plain numbers, for somebody who cannot see them: the map of every timeframe and the last candles, in usual candles of M5 from the price. */
+  async sight(asset) {
+    const views = await this.#views(asset, LOOK.usual), { price, range: unit } = views.find(({ name }) => name === 'M5').map, far = x => Math.round((x - price) / unit * 10) / 10;
+    const border = ({ zone, level, day }, side) => ({
+      ...(zone ? { [zone.block ? 'ордер-блок' : 'FVG']: far(side > 0 ? zone.bottom : zone.top) } : {}), ...(level === null ? {} : { рівень: far(level) }), ...(day === null ? {} : { [side > 0 ? 'максимум вчора' : 'мінімум вчора']: far(day) }),
+    });
+    const way = side => (side > 0 ? 'вгору' : side < 0 ? 'вниз' : 'немає');
+    const frames = views.map(({ name, map }) => [name, {
+      структура: way(map.trend), 'чіткість від -1 (вниз) до 1 (вгору)': Math.round(map.clear * 10) / 10, 'середні EMA': way(map.average), 'місце в діапазоні, %': Math.round(map.place * 100),
+      ...(map.leg ? { 'останній імпульс': way(map.leg.side), 'з нього забрав відкат, %': Math.round(map.leg.back * 100) } : {}),
+      ...(map.broke ? { 'зламано структуру': `${way(map.broke.side)}, ${map.broke.ago} свічок тому` } : {}), ...(map.swept ? { 'знято стопи': `${map.swept.side > 0 ? 'знизу' : 'зверху'}, ${map.swept.ago} свічок тому` } : {}),
+      вище: border(map.above, 1), нижче: border(map.below, -1), RSI: Math.round(map.rsi),
+    }]);
+    const candles = await Promise.all(SEEN.map(async frame => [frame.name, (await this.#closed(asset, frame, CANDLES)).slice(-SHOWN).map(({ o, h, l, c }) => [o, h, l, c].map(far))]));
+    return { пара: asset.name, 'одиниця відстаней': 'звичайна свічка M5, 0 – ціна зараз', таймфрейми: Object.fromEntries(frames.toReversed()), 'останні свічки [відкриття, максимум, мінімум, закриття]': Object.fromEntries(candles) };
   }
 
   /** Everything about one pair: { asset, frozen, back, events, technical, trends }; what there is nothing to say about is null. */
   async pair(asset) {
     await this.#returns.refresh(asset.symbol);
-    const view = await this.#examine(asset, LOOK.usual, this.#expiries(asset)), frozen = asset.active && this.#isFrozen(asset);
-    return { asset, frozen, back: asset.otc ? this.#bestReturn(asset, this.#now()) : null, events: this.#eventsOf(asset.symbol), technical: view.main && !frozen ? this.#technical(asset, view) : null, trends: view.trends };
+    const views = await this.#views(asset, LOOK.usual), all = this.#expiries(asset), short = all.filter(expiry => expiry >= 60 && expiry <= TIMED[0].until), frozen = asset.active && this.#isFrozen(asset);
+    const technical = frozen || !all.length ? null : this.#clearest(asset, views, this.#optionsOf(asset, short.length ? short : all));
+    return { asset, frozen, back: asset.otc ? this.#bestReturn(asset, this.#now()) : null, events: this.#eventsOf(asset.symbol), technical: technical && await this.timed(technical), trends: views.map(({ name, trend }) => ({ name, side: trend })) };
   }
 
   /** The events of a week in which a pair takes part, the nearest first: every minute of the day once, every phase of the news once. */
@@ -249,10 +301,13 @@ export class Analyst {
     return asset.expiries.filter(expiry => isTraded(asset, now, ends(expiry)) && (asset.otc || news.every(release => release < now || release > ends(expiry) + MINUTE)));
   }
 
-  async #examine(asset, frames, expiries) {
+  #optionsOf({ otc }, expiries) { return { now: this.#now(), expiries, market: otc ? 'otc' : 'real', memory: this.#memory }; }
+
+  /** What every chart of a pair shows; one that has not been loaded yet is left out. */
+  async #views(asset, frames) {
     const views = [];
     for (const frame of frames) views.push(await this.#survey(asset, frame));
-    return examine(views.filter(Boolean), { now: this.#now(), expiries, market: asset.otc ? 'otc' : 'real', memory: this.#memory });
+    return views.filter(Boolean);
   }
 
   /**
@@ -264,7 +319,8 @@ export class Analyst {
     for (const frame of LOOK.usual.toReversed()) {
       for (const asset of this.ready(minPayout)) {
         if (this.#known(asset, frame)) continue;
-        if (!left--) return;
+        left -= frame.horizons.length ? 1 : LIGHT;
+        if (left < 0) return;
         await this.#survey(asset, frame).catch(() => null); // a pair whose candles cannot be had is simply left out
         await new Promise(resolve => setTimeout(resolve, 0)); // quotes and the owner come first
       }
@@ -280,14 +336,27 @@ export class Analyst {
   async #survey(asset, frame) {
     const known = this.#known(asset, frame);
     if (known) return known;
-    const { closed } = await this.#candles(asset, frame.periodS);
-    if (closed.length <= FIRST) return null;
+    if (!this.#isLoaded(asset, frame)) return null;
+    const closed = await this.#closed(asset, frame, CANDLES);
+    if (closed.length < (frame.horizons.length ? FIRST + 1 : FEWEST)) return null;
     const view = survey(new Chart(toSeries(closed)), frame);
     this.#surveys.set(`${asset.symbol} ${frame.periodS}`, view);
     return view;
   }
 
-  #candles({ symbol }, periodS) { return this.#recorder.candles(symbol, periodS, Math.min(CANDLES, this.#recorder.atHand(symbol, periodS) || CANDLES_AT_ONCE)); }
+  /** The longer timeframes are loaded after the others; whoever asks for a signal does not wait for them. */
+  #isLoaded({ symbol }, { periodS }) { return ANALYSED.includes(periodS) || periodS < 60 || this.#stored(symbol, periodS) > 0; }
+
+  /** How many candles are at hand; M3 is put together from the minutes. */
+  #stored(symbol, periodS) { return periodS === PERIODS.m3 ? Math.floor(this.#recorder.atHand(symbol, PERIODS.m1) / 3) : this.#recorder.atHand(symbol, periodS); }
+
+  /** Closed candles in which the pair was really traded: the broker fills closed hours with flat ones. Seconds may be flat by themselves. */
+  async #closed({ symbol }, { periodS }, count) {
+    const { closed } = await this.#recorder.candles(symbol, periodS, Math.min(count, this.#stored(symbol, periodS) || CANDLES_AT_ONCE));
+    return periodS < 60 ? closed : closed.filter(({ h, l }) => h > l);
+  }
+
+  #candles({ symbol }, periodS) { return this.#recorder.candles(symbol, periodS, Math.min(CANDLES, this.#stored(symbol, periodS) || CANDLES_AT_ONCE)); }
 
   /** Why a closed option was lost: what the price, the structure, the zones and the levels did, see review(). */
   async review(signal) {
@@ -315,8 +384,8 @@ export class Analyst {
   }
 }
 
-/** Money first; what agrees on the charts decides between almost equal ones. */
-const rank = ({ value, view }) => value + AGREES * view.points;
+/** The clearer the picture and the better the payout, the higher. */
+export const rank = ({ kind, value, view }) => value + (kind === 'turbo' ? AGREES : CLEAR / 100) * view.points;
 
 /** Share of wins a pair needs to break even, for the texts. */
 export const breakEven = asset => breakEvenWinRate(asset.payout);

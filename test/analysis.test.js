@@ -80,7 +80,7 @@ test('годинник Нью-Йорка – з літнім часом, як у
 
 test('час угоди: кожному рухові своє вікно, спокійний ринок – довше, близький рівень – коротше', () => {
   const calm = { pace: 1, up: null, down: null }, pin = { id: 'pinBar', family: 'candles' }, trend = { id: 'emaCross', family: 'trend' };
-  const time = (setup, market, side = 1) => { const { from, to } = windowOf(setup, side, market); return [from, to]; };
+  const time = (setup, market, side = 1) => { const { from, to } = windowOf(moveOf(setup), side, market); return [from, to]; };
   assert.deepEqual(time(pin, calm), [2, 5]);
   assert.deepEqual(time(trend, calm), [4, 12]);
   assert.deepEqual(time(pin, { ...calm, pace: 2 }), [4, 10]);

@@ -46,9 +46,12 @@ export function marketTime(chart) {
   return { pace, up: room(1), down: room(-1) };
 }
 
-/** From how many candles to how many an option on this setup should last. `time`: see marketTime(). */
-export function windowOf(setup, side, time) {
-  const move = moveOf(setup), [least, most] = MOVES[move], { pace } = time, room = side > 0 ? time.up : time.down;
+/** What kind of move each scenario of trader.js is. */
+export const MOVE_OF_SCENARIO = { impulse: 'burst', continuation: 'trend', trend: 'trend', correction: 'back', reversal: 'turn', edge: 'turn', counter: 'turn', range: 'turn' };
+
+/** From how many candles to how many an option on such a move should last. `time`: see marketTime(). */
+export function windowOf(move, side, time) {
+  const [least, most] = MOVES[move], { pace } = time, room = side > 0 ? time.up : time.down;
   const reach = room === null ? Infinity : Math.max(1, (room / STEP) ** 2); // after so many candles the price is likely to be at the level
   const to = Math.min(most * pace, reach);
   return { move, from: Math.min(least * pace, to), to, pace, room };

@@ -1,8 +1,10 @@
-// The whole bot, put together: quotes, analysis, memory, Telegram and Gemini around one minute cycle.
+// The whole bot, put together: quotes, analysis, memory, Telegram and the minds of AI around one minute cycle.
 // It runs the same way in the cloud (src/worker.js), on a computer (cli/bot.js) and in the tests.
 
 import { Advisor } from './ai/advisor.js';
-import { Gemini } from './ai/gemini.js';
+import { byKey, openModels } from './ai/chat.js';
+import { gemini } from './ai/gemini.js';
+import { Mind } from './ai/mind.js';
 import { Analyst } from './analysis/analyst.js';
 import { ClockWatch } from './analysis/clock.js';
 import { Experience } from './analysis/experience.js';
@@ -18,19 +20,23 @@ import { Recorder } from './quotes/recorder.js';
 import { Telegram } from './telegram/api.js';
 import { SignalBot } from './telegram/bot.js';
 
+const DAY = 86_400_000;
+
 export class Bot {
   feed; recorder; archive; returns; clock; journal; memory; experience; analyst;
-  #teacher; #telegram; #gemini;
+  #teacher; #telegram; #advisor;
   #talk = null; // the Telegram side; null without a token
 
   /**
    * @param {object} options
    * @param {{ exec: Function }} options.sql storage of a Durable Object, or the same over node:sqlite (cli/sqlite.js)
-   * @param {{ TELEGRAM_BOT_TOKEN?: string, TELEGRAM_OWNER_ID?: string, GEMINI_API_KEY?: string }} [options.secrets]
+   * @param {{ TELEGRAM_BOT_TOKEN?: string, TELEGRAM_OWNER_ID?: string, GEMINI_API_KEY?: string, DEEPSEEK_API_KEY?: string }} [options.secrets]
+   * @param {{ run: Function }} [options.ai] Workers AI, where the bot runs on Cloudflare
+   * @param {() => string | null} [options.keysLink] makes a new link to the page where the owner pastes the keys
    * @param {Record<string, number[]>} [options.walks] see src/analysis/seed.js
    * @param {{ clock?: object, news?: object, releases?: object }} [options.timetable] in place of what ClockWatch knows from src/knowledge/
    */
-  constructor({ sql, openSocket, secrets = {}, walks = WALKS, measured = MEASURED, timetable = {}, onAssets = () => {}, onTicks, fetch = globalThis.fetch, now = Date.now, log = () => {} }) {
+  constructor({ sql, openSocket, secrets = {}, ai, keysLink, walks = WALKS, measured = MEASURED, timetable = {}, onAssets = () => {}, onTicks, fetch = globalThis.fetch, now = Date.now, log = () => {} }) {
     const common = { now, log };
     this.archive = new Archive(sql);
     this.feed = new QuoteFeed({ ...common, openSocket, onTicks, onAssets: assets => { this.recorder.savePayouts(assets); onAssets(assets); } });
@@ -42,14 +48,22 @@ export class Bot {
     this.clock = new ClockWatch({ sql, feed: this.feed, now, ...timetable });
     this.analyst = new Analyst({ feed: this.feed, recorder: this.recorder, returns: this.returns, clock: this.clock, memory: this.memory, experience: this.experience, now });
     this.#teacher = new Teacher({ ...common, feed: this.feed, recorder: this.recorder, memory: this.memory });
-    this.#gemini = new Gemini({ ...common, key: secrets.GEMINI_API_KEY?.trim(), fetch });
+    this.#advisor = new Advisor([
+      gemini({ key: secrets.GEMINI_API_KEY?.trim(), fetch }), byKey({ key: secrets.DEEPSEEK_API_KEY?.trim(), fetch }), openModels({ ai, spent: this.#neurons(now) }),
+    ].map(door => new Mind({ ...common, door })));
     const token = secrets.TELEGRAM_BOT_TOKEN?.trim();
     if (!token) return;
     this.#telegram = new Telegram({ ...common, token, fetch, offset: { load: () => this.memory.recall('telegram'), save: offset => this.memory.remember('telegram', offset) } });
     this.#talk = new SignalBot({
-      ...common, telegram: this.#telegram, gemini: this.#gemini, advisor: new Advisor(this.#gemini), ownerId: secrets.TELEGRAM_OWNER_ID?.trim(),
+      ...common, telegram: this.#telegram, advisor: this.#advisor, ownerId: secrets.TELEGRAM_OWNER_ID?.trim(), keysLink,
       analyst: this.analyst, returns: this.returns, journal: this.journal, memory: this.memory, experience: this.experience, feed: this.feed,
     });
+  }
+
+  /** What the free models of Cloudflare have cost today: it must survive a restart. */
+  #neurons(now) {
+    const today = () => Math.floor(now() / DAY), get = () => { const spent = this.memory.recall('neurons'); return spent?.day === today() ? spent.sum : 0; };
+    return { get, add: neurons => this.memory.remember('neurons', { day: today(), sum: get() + neurons }) };
   }
 
   /** The urgent part of every minute: fresh quotes, then whatever they mean for the owner. */
@@ -80,7 +94,7 @@ export class Bot {
   problems() {
     return {
       telegram: this.#talk ? this.#telegram.problem : 'ще немає токена',
-      gemini: this.#gemini.on ? this.#gemini.problem : 'ще немає ключа',
+      ai: this.#advisor.on ? this.#advisor.problem : 'ще немає ключа',
     };
   }
 

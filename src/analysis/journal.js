@@ -89,6 +89,19 @@ export class Journal {
     };
   }
 
+  /** How the signals ended that a mind had analysed by itself: { [name]: { with: [wins, losses], against: [wins, losses] } }. */
+  minds(since = this.#now() - 30 * DAY) {
+    const sum = {};
+    for (const { side, result, details } of [...this.#sql.exec("SELECT * FROM signals WHERE t >= ? AND result IN ('win', 'loss')", since)].map(read)) {
+      for (const mind of details.minds ?? []) {
+        if (!mind.side) continue;
+        const both = sum[mind.name] ??= { with: [0, 0], against: [0, 0] };
+        both[mind.side === side ? 'with' : 'against'][result === 'win' ? 0 : 1]++;
+      }
+    }
+    return sum;
+  }
+
   /**
    * The signals of a kind as rows of doubled stakes: a row ends with its first win, or lost after STAKES losses.
    * @returns {{ step: number, won: number, lost: number, profit: number }} step: which stake of a row comes next, from 0;

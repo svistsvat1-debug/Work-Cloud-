@@ -9,6 +9,8 @@
   // One object that lives around the clock: it holds the connection to the broker and the archive of quotes.
   "durable_objects": { "bindings": [{ "name": "QUOTES", "class_name": "QuoteHub" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["QuoteHub"] }],
+  // The free open models of Cloudflare: one more mind for the analysis, without any key. See src/ai/chat.js.
+  "ai": { "binding": "AI" },
   // Lets the object notice that a newer version has been deployed, see ensureRunning() in src/worker.js.
   "version_metadata": { "binding": "VERSION" },
   // Starts the object after a deploy and revives it should its minute cycle ever stop.

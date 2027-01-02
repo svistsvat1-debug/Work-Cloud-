@@ -15,8 +15,8 @@ const QUIET = { clock: { until: 0, events: [] }, news: { until: 0, groups: {} } 
 beforeEach(() => startClock(WEDNESDAY));
 afterEach(() => mock.timers.reset());
 
-function start({ broker, sql = openStorage(), telegram = new FakeTelegram(), timetable = QUIET }) {
-  const bot = new Bot({ sql, walks: {}, timetable, openSocket: broker.openSocket, fetch: telegram.fetch, secrets: { TELEGRAM_BOT_TOKEN: 'token' } });
+function start({ broker, sql = openStorage(), telegram = new FakeTelegram(), timetable = QUIET, ...options }) {
+  const bot = new Bot({ ...options, sql, walks: {}, timetable, openSocket: broker.openSocket, fetch: telegram.fetch, secrets: { TELEGRAM_BOT_TOKEN: 'token' } });
   const cycle = () => during(bot.update().then(() => bot.work()));
   return { bot, telegram, cycle };
 }
@@ -26,7 +26,7 @@ test('кожен режим дає угоду своєї тривалості, �
   for (let i = 0; i < 2; i++) await cycle();
   telegram.write('/start');
   await pass(500);
-  const MODES = [['🚀 Турбо 15–30 с', 15, 30], ['⚡️ Скальпінг 1–5 хв', 60, 300], ['⏱ Короткі 5–30 хв', 300, 1800], ['🕰 Довгі 1–4 год', 2700, 14_400], ['📈 Сигнал', 180, 14_400]];
+  const MODES = [['🚀 Турбо 15–30 с', 15, 30], ['⚡️ Скальпінг 1–5 хв', 60, 300], ['⏱ Короткі 5–30 хв', 300, 1800], ['🕰 Довгі 1–4 год', 2700, 14_400], ['📈 Сигнал', 60, 300]];
   for (const [button, from, to] of MODES) {
     const before = bot.journal.last(1)[0]?.id ?? 0;
     telegram.write(button);
@@ -98,4 +98,37 @@ test('угода на справжньому ринку не триває до �
     assert.deepEqual(await markets(bot, { from: 2700 }), expected, 'новина за 40 хвилин: на OTC вона не впливає');
     bot.stop();
   }
+});
+
+test('AI розбирає три найкращі пари окремо: першою йде та, де вона згодна; бот пам’ятає її думку й рахує, чи вона мала рацію', async () => {
+  const seen = [];
+  let third;
+  const run = async (model, { messages: [, { content }] }) => {
+    const pairs = content.split('ПАРА ').slice(1).map(part => JSON.parse(part.slice(part.indexOf('{'))));
+    seen.push(pairs.map(({ пара }) => пара));
+    return { choices: [{ message: { content: JSON.stringify({ pairs: pairs.map((_, i) => ({ number: i + 1, direction: i < 2 ? 'не бачу' : third.side > 0 ? 'вгору' : 'вниз', confidence: 10, entry: i === 2 ? 'добра' : 'погана', reason: '<b>видно</b>' })) }) } }] };
+  };
+  const pairs = Object.fromEntries(['EURUSD', 'GBPUSD', 'EURGBP', 'AUDUSD', 'USDJPY'].map(name => [`${name}_otc`, 92]));
+  const { bot, telegram, cycle } = start({ broker: new FakeBroker({ pairs }), ai: { run }, keysLink: () => 'https://bot.example/keys#code' });
+  for (let i = 0; i < 2; i++) await cycle();
+  telegram.write('/start');
+  await pass(500);
+  [,, third] = await bot.analyst.technical({ minPayout: 70, from: 60, to: 300 });
+  telegram.write('📈 Сигнал');
+  await pass(12_000);
+  const [signal] = bot.journal.last(1);
+  assert.equal(seen[0].length, 3);
+  assert.equal(signal.symbol, third.asset.symbol);
+  assert.equal(signal.details.minds[0].name, 'Cloudflare');
+  telegram.press('🔍 Чому');
+  await pass(500);
+  assert.match(telegram.last.text, /AI дивилась на ті самі графіки окремо:<\/b>\n🤖 <b>Cloudflare<\/b> .+&lt;b&gt;видно/);
+
+  telegram.write('⚙️ Налаштування');
+  await pass(500);
+  assert.match(JSON.stringify(telegram.last.buttons), /🤖 AI: Cloudflare/);
+  telegram.press('🔑 Ключі');
+  await pass(500);
+  assert.equal(telegram.last.buttons[0][0].url, 'https://bot.example/keys#code');
+  assert.doesNotMatch(telegram.last.text, /code/);
 });

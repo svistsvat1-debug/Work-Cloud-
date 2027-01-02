@@ -1,4 +1,4 @@
-// How the bot thinks: the principles behind every signal, for the owner to read and for Gemini to follow.
+// How the bot thinks: the principles behind every signal, for the owner to read and for the minds of AI to follow.
 // A time in braces, like {20:45}, is UTC; the owner sees it on the clock of their own zone.
 
 import { lostRows } from '../analysis/boomerang.js';

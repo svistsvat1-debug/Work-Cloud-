@@ -20,7 +20,13 @@
     <section>
       <label for="gemini">Ключ Gemini</label>
       <input id="gemini" name="GEMINI_API_KEY" placeholder="AIza…" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <p class="note">Де взяти: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> → <b>Create API key</b>. Можна додати й пізніше.</p>
+      <p class="note">Де взяти: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> → <b>Create API key</b>. Безплатно.</p>
+      <p class="answer" role="status" hidden></p>
+    </section>
+    <section>
+      <label for="deepseek">Ключ DeepSeek <small>(не обов'язково)</small></label>
+      <input id="deepseek" name="DEEPSEEK_API_KEY" placeholder="sk-…" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <p class="note">Платний, для нашого бота приблизно долар на місяць: <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener">platform.deepseek.com</a> → <b>Create new API key</b>. Сюди підходить і безплатний ключ <a href="https://console.groq.com/keys" target="_blank" rel="noopener">Groq</a> чи <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">OpenRouter</a>: там інші моделі.</p>
       <p class="answer" role="status" hidden></p>
     </section>
     <button>Зберегти</button>
@@ -43,7 +49,7 @@
       say(result, 'Перевіряю, до пів хвилини…');
       try {
         const response = await fetch('/keys', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: location.hash.slice(1), ...keys }) });
-        if (response.status === 403) return say(result, 'Це посилання не діє. Попроси в Claude нове.', false);
+        if (response.status === 403) return say(result, 'Це посилання вже не діє. Візьми нове в боті: ⚙️ Налаштування → 🔑 Ключі.', false);
         if (!response.ok) throw new Error(`код ${response.status}`);
         const answers = await response.json();
         for (const field of fields) {

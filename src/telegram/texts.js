@@ -4,6 +4,7 @@ import { breakEven, isProven } from '../analysis/analyst.js';
 import { GRACE as BOOMERANG_GRACE } from '../analysis/boomerang.js';
 import { MOVES as TIMES } from '../analysis/expiry.js';
 import { STAKES } from '../analysis/journal.js';
+import { STEPS } from '../analysis/trader.js';
 import { BOOMERANG } from '../knowledge/boomerang.js';
 import { CHAPTERS, PRINCIPLES } from '../knowledge/principles.js';
 import { FAMILIES, SETUP_RULES } from '../knowledge/rules.js';
@@ -56,6 +57,7 @@ const word = side => (side > 0 ? 'ВГОРУ' : 'ВНИЗ');
 /** Kinds of signals with their names in the statistics. */
 export const KINDS = { boomerang: '🪃 Бумеранг', return: '🟢 Повернення OTC', news: '🟢 Біля новин', clock: '🟢 За годинником', technical: '⚪️ Технічні', turbo: '🚀 Турбо' };
 const MARKS = { boomerang: '🪃', return: '🟢', news: '🟢', clock: '🟢', technical: '⚪️', turbo: '🚀' };
+const FLAG_VIDEO = 'https://youtu.be/GuTC0hEv7B8';
 const STRONG = 0.6; // a measured advantage below that is small, and the mark says so
 const markOf = ({ kind, chance }) => (MARKS[kind] === '🟢' && chance < STRONG ? '🟡' : MARKS[kind]);
 const title = asset => escape(asset.name);
@@ -84,10 +86,10 @@ function opening(signal, zone, now) {
  * stays in whyText() until he asks. `now`: when the text is read, which for an event is before the option opens.
  */
 export function signalText(signal, asset, { zone, now = signal.t }) {
-  const { kind, side, chance, closes, t } = signal;
+  const { kind, side, chance, closes, t, details: { points } } = signal;
   return [
     `${markOf(signal)} <b>${title(asset)}</b> · ${percent(chance)}`, `${arrow(side)} <b>${word(side)}</b>`, `⏱ <b>${duration((closes - t) / 1000)}</b>`,
-    ...(hasDeadline(kind) ? [opening(signal, zone, now)] : []),
+    ...(hasDeadline(kind) ? [opening(signal, zone, now)] : []), ...(kind === 'technical' && points !== undefined ? [`🧭 Структура ${Math.round(points)} зі 100`] : []),
   ].join('\n');
 }
 
@@ -97,19 +99,20 @@ export const sentText = (signal, asset, { zone }) => `☝️ Найкращий 
 /** Everything that stands behind a signal, for whoever presses «Чому». */
 export function whyText(signal, asset, { zone }) {
   const { kind, side, details } = signal;
-  const reason = { boomerang: boomerangReason, return: returnReason, news: newsReason, clock: clockReason, technical: technicalReason, turbo: technicalReason }[kind];
+  const reason = { boomerang: boomerangReason, return: returnReason, news: newsReason, clock: clockReason, technical: details.steps ? systemReason : setupsReason, turbo: setupsReason }[kind];
   return [
     `🔍 <b>${title(asset)} ${arrow(side)}</b>, ${moment(signal.t, zone, signal.closes)}`, '', ...reason(details, asset, side, zone),
     ...(isEvent(kind) ? ['', ...howToOpen(signal, zone)] : []), '', `💰 Виплата ${signal.payout}%: у нулі від ${percent(breakEven(signal), 1)}, тут ${isProven(kind) ? '' : '≈'}${percent(signal.chance)}${isProven(kind) ? '' : ', лише для демо'}.`,
-    ...(details.opinion ? ['', opinionText(details.opinion)] : []),
+    ...(details.minds?.length ? ['', '<b>AI дивилась на ті самі графіки окремо:</b>', ...details.minds.map(mindLine)] : []), ...(details.opinion ? ['', opinionText(details.opinion)] : []),
   ].join('\n');
 }
 
 /** How to open an event in the terminal. An option set to close at an exact minute forgives a late hand, one with a duration does not. */
 function howToOpen({ kind, t, closes, details: { phase } }, zone) {
   return [
-    `👉 Якщо в терміналі час угоди можна перемкнути з тривалості на годину, обери закриття о ${clock(closes, zone)}: тоді ${phase === 'after' ? 'маєш 5 секунд' : 'кілька секунд запізнення нічого не змінять'}.`,
-    `Якщо ні, постав тривалість – ${duration((closes - t) / 1000)} – і натисни рівно о ${exactly(t, zone)}.${kind === 'news' ? ' Тут навіть 5 секунд запізнення – забагато.' : ''}`,
+    `🏁 Найнадійніше – режим «Flag»: натисни на поле часу в терміналі, перемкни «Standard» на «Flag» і постав закриття рівно о <b>${clock(closes, zone)}</b> (<a href="${FLAG_VIDEO}">ролик Pocket Option</a>). ${phase === 'before'
+      ? `Тоді секунда входу майже не важить: відкривай будь-коли з ${exactly(t - MINUTE, zone)} до ${exactly(closes - 10_000, zone)}.` : `Тоді ${phase === 'after' ? 'маєш 5 секунд' : 'кілька секунд запізнення нічого не змінять'}.`}`,
+    `Без нього постав тривалість – ${duration((closes - t) / 1000)} – і натисни рівно о ${exactly(t, zone)}.${kind === 'news' ? ' Тут навіть 5 секунд запізнення – забагато.' : ''}`,
   ];
 }
 
@@ -145,12 +148,53 @@ function returnReason({ last, until, back, target, price: here, real, early }, a
 }
 
 const MOST = { agree: 6, against: 4 }; // setups in the text, the weightiest first
-function technicalReason({ trends, agree, against }) {
+function setupsReason({ trends, agree, against }) {
   const some = (name, list, most) => (list.length ? [`<b>${name}: ${list.length}</b>`, ...list.slice(0, most).map(setupLine), ...(list.length > most ? [`… і ще ${list.length - most}`] : [])] : []);
   return [
     `Тренд: ${trendLine(trends)}`, ...some('За', agree, MOST.agree), ...some('Проти', against, MOST.against),
     ...(agree[0]?.window ? [whyLine(agree[0])] : []), // signals of older versions do not have it
   ];
+}
+
+/** What the bot expects, see scenarioOf() in trader.js. */
+const SCENARIOS = {
+  impulse: 'імпульс за старшим трендом ще триває', continuation: 'корекція закінчилась, тренд іде далі', correction: 'корекція в тренді, ціна на хорошому місці для входу', trend: 'рух за старшим трендом',
+  reversal: 'зняли стопи й розвернулись', edge: 'відбій від краю діапазону', counter: 'відкат проти старшого тренду', range: 'боковик, старші таймфрейми без чіткого напрямку',
+};
+const ZONES_OF = { block: 'ордер-блоку', gap: 'розриву (FVG)', level: 'рівня', day: 'вчорашнього екстремуму' };
+const TOOLS = 4; // setups named in the last step
+
+/** The analysis step by step, in the order of a trader: the big picture, the place, the entry, the way, and tools at the very end. */
+function systemReason(view, asset, side) {
+  const { steps, points, scenario, trends, zone, correction, cheap, stretched, back, away, turned, swept, ahead, agree, voices } = view;
+  const step = (sign, name, id, ...words) => `${sign} <b>${name} ${signedPoints(steps[id])}/${STEPS[id].most}.</b> ${words.filter(Boolean).map(capital).join('. ')}.`;
+  const at = ({ price: level, bottom, top }) => (level === undefined ? `${price(asset, bottom)}–${price(asset, top)}` : price(asset, level));
+  const obstacle = ahead && { zone: 'зони', level: side > 0 ? 'опору' : 'підтримки', day: `вчорашнього ${side > 0 ? 'максимуму' : 'мінімуму'}` }[ahead.sort];
+  return [
+    `🧭 <b>Структура ${Math.round(points)} зі 100.</b> ${capital(SCENARIOS[scenario])}.`, '',
+    step('1️⃣', 'Картина', 'picture', trendLine(trends.filter(({ name }) => name in STEPS.picture.frames).toReversed())),
+    step('2️⃣', 'Місце', 'place', trendLine(trends.filter(({ name }) => name in STEPS.place.frames).toReversed()), zone && `ціна біля ${ZONES_OF[zone.sort]}${zone.sort === 'day' ? '' : ` ${zone.name}`} ${at(zone)}`,
+      correction && `на ${correction.name} відкат забрав ${percent(correction.back)} імпульсу`, cheap && `ціна ${side > 0 ? 'внизу' : 'вгорі'} діапазону ${cheap}`, !correction && !cheap && stretched && `ціна вже ${side > 0 ? 'вгорі' : 'внизу'} діапазону ${stretched}, місце дорогувате`),
+    step('3️⃣', 'Вхід', 'entry', back.length && `на ${back.join(', ')} ціна відкотилась, заходимо дешево`, away.length && `на ${away.join(', ')} ціна вже відбігла`, !back.length && !away.length && 'на M5, M3, M1 ціна посередині хвилі',
+      turned.length && `${turned.join(', ')} щойно ${turned.length > 1 ? 'зламали' : 'зламав'} структуру в наш бік`,
+      swept && `на ${swept} зняли стопи ${side > 0 ? 'знизу' : 'зверху'}`),
+    step('4️⃣', 'Шлях', 'way', ahead ? `до ${obstacle}${ahead.sort === 'day' ? '' : ` ${ahead.name}`} ${price(asset, ahead.price)} – ${number(ahead.gap, 1)} звичайної свічки M5` : 'попереду перешкод не видно'),
+    step('5️⃣', 'Інструменти', 'tools', `${voices.for} за, ${voices.against} проти${agree.length ? `: ${agree.slice(0, TOOLS).map(({ id, frame }) => `${SETUP_RULES[id].name} ${frame}`).join(', ')}` : ''}`),
+    '', timeLine(view),
+  ];
+}
+/** What is kept of a technical candidate: all steps of the analysis, but only the weightiest setups. */
+export const planOf = ({ expiry, view: { agree, against, ...view } }) => ({ ...view, expiry, voices: { for: agree.length, against: against.length }, agree: agree.slice(0, MOST.agree), against: against.slice(0, MOST.against) });
+const signedPoints = x => (Math.round(x) < 0 ? `−${Math.abs(Math.round(x))}` : Math.round(x));
+
+/** Why the option lasts as long as it does: what such moves need, and what this pair did in similar places. */
+function timeLine({ time: { frame, periodS, window: { move, room }, past }, expiry }) {
+  const [from, to] = TIMES[move], after = candles => duration(candles * periodS).replace('хвилина', 'хвилину').replace('година', 'годину');
+  return [
+    `⏳ <b>Час: ${duration(expiry)}.</b> ${capital(MOVES[move])} зазвичай ${from}–${to} ${plural(to, 'свічка', 'свічки', 'свічок')} ${frame}.`, room !== null && room < 2 && `До сильного рівня – лише ${number(room, 1)} свічки ${frame}, тож довго не чекаю.`,
+    past && `У ${past.places} схожих місцях минулого цієї пари в наш бік ціна була: ${past.options.map(({ horizon, wins, losses }) => `через ${after(horizon)} – ${wins} ${among(wins + losses)}`).join(', ')}.`,
+    past && past.path.at(-1) > 0 && (past.path[0] < 0 ? 'Там вона спершу трохи відкочувалась.' : 'Там вона йшла в наш бік одразу.'),
+  ].filter(Boolean).join(' ');
 }
 
 const MOVES = { burst: 'пробій діє', turn: 'розворот триває', back: 'повернення до середини триває', trend: 'рух за трендом триває', figure: 'фігура відпрацьовує' };
@@ -171,7 +215,10 @@ export function setupLine({ id, frame, side, wins, losses, freshWins, freshLosse
 }
 const among = n => `з ${n}`;
 
-export const opinionText = ({ verdict, reason, risk, model }) => `🤖 Gemini: <b>${verdict}</b>. ${escape(reason)}${risk ? `\n⚠️ ${escape(risk)}` : ''}${model ? `\n<i>${escape(model)}</i>` : ''}`;
+export const opinionText = ({ verdict, reason, risk, name = 'Gemini', model }) => `🤖 ${name}: <b>${verdict}</b>. ${escape(reason)}${risk ? `\n⚠️ ${escape(risk)}` : ''}${model ? `\n<i>${escape(model)}</i>` : ''}`;
+
+/** What every mind has seen on the same charts by itself. */
+const mindLine = ({ name, model, side, confidence, entry, reason }) => `🤖 <b>${escape(name)}</b> ${side ? `${arrow(side)} ${confidence}/10` : '➖ не бачить напрямку'}, вхід ${entry ? 'добрий' : 'поганий'}. ${escape(reason)}\n<i>${escape(model ?? '')}</i>`;
 
 /** Under the picture of a chart: what the lines mean. `real`: for a return, the price on the real market, or null when the pair is not traded there. */
 export const chartText = (frame, side, real) => `<b>${frame}</b>. ${real === undefined
@@ -266,17 +313,18 @@ export function absenceText(from, now, zone) {
 /** @param {object} stats Journal.stats() of the kind */
 export const brokenPromiseText = (kind, { wins, losses, expected }) => `⚠️ <b>${KINDS[kind]}</b>: за 30 днів у плюс ${wins} ${among(wins + losses)}, а я обіцяв близько ${Math.round(expected * (wins + losses))}. Випадково так майже не буває: перевага могла зникнути. Поки що бери такі сигнали лише на демо.`;
 
-/** @param {{ stats: Record<string, object>, rows: object }} report stats: Journal.stats() for every kind of KINDS; rows: Journal.rows() of the boomerang */
-export function statsText({ stats, rows, open, lessons, health, zone }) {
+/** @param {{ stats: Record<string, object>, rows: object, minds: object }} report stats: Journal.stats() for every kind of KINDS; rows: Journal.rows() of the boomerang; minds: Journal.minds() */
+export function statsText({ stats, rows, minds, open, lessons, health, zone }) {
   const block = (name, { signals, wins, losses, ties, expected, profit }) => (signals ? [
     `${name}: <b>${wins} ${among(wins + losses)}</b> у плюс${wins + losses ? ` (${percent(wins / (wins + losses))})` : ''}${ties ? `, повернень ставки: ${ties}` : ''}`,
     ...(expected === null ? [] : [`   обіцяв ${percent(expected)}, підсумок ${signed(profit)} ставки`]),
   ].join('\n') : `${name}: ще немає закритих`);
+  const result = ([wins, losses]) => `${wins} ${among(wins + losses)}`;
   return [
     '📊 <b>Мої сигнали за 30 днів</b>', '',
     ...Object.entries(KINDS).flatMap(([kind, name]) => [block(name, stats[kind]), ...(kind === 'boomerang' && rows.won + rows.lost
       ? [`   ставками 1-2-4: плюсом закрито ${rows.won} ${among(rows.won + rows.lost)} серій, підсумок ${signed(rows.profit)} ставки`] : [])]),
-    `⏳ Відкритих: ${open}`, '',
+    ...Object.entries(minds).map(([name, { with: yes, against: no }]) => `🤖 ${escape(name)}: коли згодна зі мною – ${result(yes)}, коли ні – ${result(no)}`), `⏳ Відкритих: ${open}`, '',
     `За виплати 92% у нулі виходиш від 52,1%. До 50 сигналів відсоток ще нічого не доводить.`, '',
     `🧠 Пам’ять: ${lessons.signals.toLocaleString('uk-UA')} перевірених входів, останній урок – ${lessons.until ? `${date(lessons.until, zone)}, ${clock(lessons.until, zone)}` : 'ще попереду'}.`,
     ...(health.expected >= 1 ? [`🧲 Повернення до ринку за 9 днів: ${health.seen}, за правилом мало бути ${number(health.expected, 0)}.`] : []),
@@ -341,8 +389,8 @@ export function pairText({ asset, frozen, back, events, technical, trends }, las
     const when = kind === 'clock' ? `🕑 ${capital(often(on))} о ${clock(at, zone)}` : `📰 ${phase === 'before' ? 'Перед новинами' : 'Одразу після новин'}, найближчі – ${date(at, zone)} о ${clock(at, zone)}`;
     lines.push(`${when} ${arrow(side)} на ${duration(expiry)} – ${percent(chance)}`, '');
   }
-  if (technical) lines.push(`⚪️ Сетапи зараз ${arrow(technical.side)}, на ${duration(technical.expiry)}, ≈${percent(technical.chance)}:`, ...technical.view.agree.slice(0, 6).map(setupLine), ...technical.view.against.slice(0, 4).map(setupLine));
-  else lines.push('Свіжих сетапів на графіку немає.');
+  if (technical) lines.push(`⚪️ <b>${arrow(technical.side)} ${word(technical.side)} на ${duration(technical.expiry)}</b>, ≈${percent(technical.chance)}`, ...systemReason(planOf(technical), asset, technical.side));
+  else if (!frozen) lines.push('Замало свічок, щоб розібрати графік. Спробуй за кілька хвилин.');
   if (opinion) lines.push('', opinionText(opinion));
   return lines.join('\n');
 }
@@ -401,11 +449,15 @@ export function settingsMenu(settings, { now, ai, events }) {
       [[`💰 Виплата для технічних – від ${minPayout}%`, 'set:minPayout']],
       [[`🌙 Тиша: ${quiet ? `${quiet[0]}:00–${quiet[1]}:00` : 'вимкнено'}`, 'set:quiet']],
       [[`☀️ Ранковий план о 8:00: ${morning ? 'увімкнено' : 'вимкнено'}`, 'set:morning']],
-      [[`🤖 Gemini: ${!ai.on ? 'немає ключа' : ai.problem ? 'є помилка' : settings.ai ? 'увімкнено' : 'вимкнено'}`, 'set:ai']],
+      [[`🤖 AI: ${!ai.on ? 'немає ключа' : !settings.ai ? 'вимкнено' : `${ai.names.join(' + ')}${ai.problem ? ', є помилка' : ''}`}`, 'set:ai']],
+      [['🔑 Ключі', 'keys']],
       [[`🌍 Час: ${ZONES[zone] ?? zone}, ${clock(now, zone)}`, 'zones']],
     ],
   };
 }
+
+export const keysText = ready => (ready ? '🔑 Тут можна вставити чи змінити ключі: Telegram, Gemini, DeepSeek. Посилання діє 15 хвилин. У чат ключі не пиши.'
+  : 'Ще не знаю своєї адреси в інтернеті. Відкрий мою сторінку на Cloudflare один раз і натисни ще.');
 
 export const zonesMenu = now => ({
   text: '🌍 Котра в тебе зараз година?',
@@ -415,10 +467,11 @@ export const zonesMenu = now => ({
 /** Sent once after an update, see VERSION in bot.js. */
 export const UPDATE = `🆕 <b>Я оновився.</b>
 
-✂️ Сигнал тепер короткий: пара, напрямок, час. Усе, що за ним стоїть, – за кнопкою «🔍 Чому».
-⏱ Даю тобі 8 секунд, щоб відкрити угоду: рахую її від ціни, за якою ти справді встигнеш зайти.
-❌ Після мінуса є кнопка «🔍 Чому мінус»: точка входу, структура, Smart Money, рівні, тренд, ціна, а індикатори – в кінці. З однієї угоди висновків не роблю.
-📚 Правил тепер ${Object.keys(SETUP_RULES).length}, у кожного є джерело.`;
+🧭 Аналізую тепер як трейдер, по кроках: картина на D1, H4, H1 → місце на M30, M15 → вхід на M5, M3, M1 → шлях до перешкоди → інструменти. Проходжу так кожну пару й даю ту, де структура найчіткіша. Час рахую лише після цього, зокрема за схожими місцями в минулому пари.
+📈 «Сигнал» тепер дає скальпінг на 1–5 хвилин і завжди відповідає парою.
+🤖 Крім Gemini, графіки окремо дивиться ще одна безплатна AI. Якщо вони згодні зі мною, пара йде першою.
+🔑 Ключі можна змінити самому: ⚙️ Налаштування → 🔑 Ключі.
+🏁 Для новин і годинника є режим «Flag»: точний час закриття. Як його ввімкнути – за кнопкою «🔍 Чому».`;
 
 export const HELLO = `👋 <b>Я – Торговий бот-сигнальщик.</b> Працюю лише для тебе.
 

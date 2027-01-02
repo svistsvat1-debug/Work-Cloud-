@@ -10,7 +10,7 @@ const MODELS = { models: [{ name: 'models/gemini-3.7-flash', supportedGeneration
 const ANSWER = { candidates: [{ content: { parts: [{ text: 'готово' }] } }] };
 const BAD_KEY = { error: { code: 400, message: 'API key not valid', details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'API_KEY_INVALID' }] } };
 
-function open({ sql = openStorage(), env = { SETUP_CODE: CODE }, telegram = { ok: true, result: { username: 'my_signal_bot' } }, models = MODELS, answer = ANSWER } = {}) {
+function open({ sql = openStorage(), env = { SETUP_CODE: CODE }, now, telegram = { ok: true, result: { username: 'my_signal_bot' } }, models = MODELS, answer = ANSWER } = {}) {
   const asked = [];
   const fetch = async url => {
     asked.push(url);
@@ -18,7 +18,7 @@ function open({ sql = openStorage(), env = { SETUP_CODE: CODE }, telegram = { ok
     if (reply instanceof Error) throw reply;
     return { json: async () => reply };
   };
-  return { keys: new Keys({ sql, env, fetch }), asked, sql };
+  return { keys: new Keys({ sql, env, fetch, now }), asked, sql };
 }
 
 test('ключі приймаються лише за таємним посиланням', async () => {
@@ -57,4 +57,18 @@ test('перевірити не вийшло: ключ збережено, бо�
   assert.ok(answers.TELEGRAM_BOT_TOKEN.saved && answers.GEMINI_API_KEY.saved);
   assert.match(answers.GEMINI_API_KEY.text, /зараз не відповів: The model is overloaded/);
   assert.equal(keys.secrets.TELEGRAM_BOT_TOKEN, TOKEN);
+});
+
+test('посилання з бота: діє чверть години й лише останнє; адреса бота пам’ятається', async () => {
+  let t = 0;
+  const { keys, sql } = open({ env: {}, now: () => t });
+  const old = keys.invite(), code = keys.invite();
+  assert.match(code, /^[0-9a-f]{32}$/);
+  assert.equal(await keys.save({ code: old, TELEGRAM_BOT_TOKEN: TOKEN }), null);
+  assert.ok((await keys.save({ code, TELEGRAM_BOT_TOKEN: TOKEN })).TELEGRAM_BOT_TOKEN.saved);
+  t = 16 * 60_000;
+  assert.equal(await keys.save({ code, TELEGRAM_BOT_TOKEN: TOKEN }), null);
+  assert.equal(keys.home, null);
+  keys.home = 'https://bot.example';
+  assert.equal(open({ sql }).keys.home, 'https://bot.example');
 });

@@ -58,6 +58,8 @@ export class QuoteHub extends DurableObject {
       openSocket: counted(openWorkerSocket),
       fetch: counted((...args) => fetch(...args)),
       secrets: this.#keys.secrets,
+      ai: env.AI,
+      keysLink: () => { const home = this.#keys.home; return home && `${home}/keys#${this.#keys.invite()}`; },
       onAssets: () => this.#showMarket(),
       onTicks: (symbol, ticks) => this.#show({ type: 'ticks', symbol, ticks, sentAt: Date.now() }, symbol),
       log: text => console.log(text),
@@ -98,6 +100,7 @@ export class QuoteHub extends DurableObject {
 
   async fetch(request) {
     const url = new URL(request.url);
+    this.#keys.home = url.origin;
     if (url.pathname === '/live' && request.headers.get('Upgrade') === 'websocket') return this.#openPage();
     try {
       if (url.pathname === '/keys') return await this.#saveKeys(await request.json());

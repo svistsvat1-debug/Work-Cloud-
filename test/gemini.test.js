@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Advisor } from '../src/ai/advisor.js';
-import { Gemini, rankModels } from '../src/ai/gemini.js';
+import { Advisor, support } from '../src/ai/advisor.js';
+import { byKey, openModels } from '../src/ai/chat.js';
+import { gemini as door, rankModels } from '../src/ai/gemini.js';
+import { Mind } from '../src/ai/mind.js';
 import { START, during, startClock } from './fake-broker.js';
 
 const HOUR = 3_600_000;
@@ -23,7 +25,7 @@ function google(reply) {
     asked.push(model);
     return { json: async () => reply(model, JSON.parse(body)) };
   };
-  return { asked, gemini: new Gemini({ key: 'key', fetch }) };
+  return { asked, gemini: new Mind({ door: door({ key: 'key', fetch }) }) };
 }
 const text = value => ({ candidates: [{ content: { parts: [{ text: 'думки', thought: true }, { text: value }] }, finishReason: 'STOP' }] });
 const limit = quotaId => ({ error: { code: 429, message: 'quota', details: [{ '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: [{ quotaId }] }, { '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '20s' }] } });
@@ -74,9 +76,73 @@ test('порада: дивна відповідь не потрапляє до �
   const asset = { name: 'EUR/USD OTC', symbol: 'EURUSD_otc', otc: true, payout: 92, digits: 5 };
   const setup = { id: 'fvg', frame: 'M5', side: 1, wins: 10, losses: 9, freshWins: 1, freshLosses: 1 };
   const candidate = { kind: 'technical', asset, expiry: 900, side: 1, chance: 0.5, value: -0.04, view: { trends: [{ name: 'H1', side: 1 }], agree: [setup], against: [] } };
-  const advisor = answer => new Advisor(google(() => text(JSON.stringify(answer))).gemini);
+  const advisor = answer => new Advisor([google(() => text(JSON.stringify(answer))).gemini]);
   const good = { verdict: 'обережно', reason: 'Бо так', risk: 'Усе' };
-  assert.deepEqual(await during(advisor(good).judge(candidate)), good);
+  assert.deepEqual(await during(advisor(good).judge(candidate)), { ...good, name: 'Gemini', model: 'gemini-3.7-flash' });
   assert.equal(await during(advisor({ ...good, verdict: 'купуй усе' }).judge(candidate)), null);
-  assert.equal(await new Advisor(new Gemini({ key: undefined })).judge(candidate), null);
+  const nobody = new Advisor([new Mind({ door: door({ key: undefined }) })]);
+  assert.equal(nobody.on, false);
+  assert.equal(await nobody.judge(candidate), null);
+});
+
+const said = content => ({ choices: [{ message: { content } }], usage: { prompt_tokens: 7000, completion_tokens: 700 } });
+/** Cloudflare's free models: `reply(model)` returns an answer or throws. */
+function cloudflare(reply, sum = 0) {
+  const asked = [], spent = { get: () => sum, add: neurons => { sum += neurons; } };
+  const run = async (model, body) => { asked.push({ model, ...body }); return reply(model); };
+  return { asked, spent, mind: new Mind({ door: openModels({ ai: { run }, spent }) }) };
+}
+
+test('безплатні моделі Cloudflare: працюють без ключа, рахують витрачене й не з’їдають усього', async () => {
+  const { asked, spent, mind } = cloudflare(() => said('{"ok":1}'));
+  assert.deepEqual(await during(mind.ask(question)), { ok: 1 });
+  assert.equal(asked[0].model, '@cf/openai/gpt-oss-120b');
+  assert.match(asked[0].messages[0].content, /лише JSON/);
+  assert.ok(Math.abs(spent.get() - 270) < 1, 'ціна відповіді в нейронах');
+  for (let i = 0; i < 60; i++) await during(mind.ask(question)).catch(() => {});
+  assert.ok(asked.some(({ model }) => model.includes('gemma')) && asked.some(({ model }) => model.includes('glm')), 'коли лишається менше, думає дешевша модель');
+  assert.ok(spent.get() < 5000);
+  assert.match(mind.problem, /замало|відпочивають/);
+  assert.equal(openModels({ ai: undefined, spent }), null, 'на комп’ютері їх немає');
+});
+
+test('безплатне на сьогодні скінчилось – бот більше не питає; модель зникла – питає іншу', async () => {
+  const over = cloudflare(() => { throw new Error('3036: you have used up your daily free allocation of 10,000 neurons'); });
+  await assert.rejects(during(over.mind.ask(question)), /скінчились/);
+  assert.equal(over.asked.length, 1);
+  const gone = cloudflare(model => { if (model.includes('gpt-oss')) throw new Error('5007: No such model'); return said('{"ok":3}'); });
+  assert.deepEqual(await during(gone.mind.ask(question)), { ok: 3 });
+});
+
+test('ключ DeepSeek, Groq чи OpenRouter: бот сам бачить, чий він, і бере потрібну модель', async () => {
+  const LISTS = { 'https://api.deepseek.com': ['deepseek-v4.1-pro', 'deepseek-v4.1-flash'], 'https://api.groq.com/openai/v1': ['whisper-large', 'openai/gpt-oss-120b'], 'https://openrouter.ai/api/v1': ['paid/model', 'openai/gpt-oss-120b:free'] };
+  const asked = [];
+  const fetch = async (url, { headers, body }) => {
+    const base = Object.keys(LISTS).find(start => url.startsWith(start));
+    assert.match(headers.Authorization, /^Bearer /);
+    if (url.endsWith('/models')) return { status: 200, json: async () => ({ data: LISTS[base].map(id => ({ id })) }) };
+    asked.push(JSON.parse(body).model);
+    return { status: 200, json: async () => said('{}') };
+  };
+  for (const [key, name] of [[`sk-${'a'.repeat(32)}`, 'DeepSeek'], [`gsk_${'a'.repeat(32)}`, 'Groq'], [`sk-or-v1-${'a'.repeat(32)}`, 'OpenRouter']]) {
+    const mind = new Mind({ door: byKey({ key, fetch }) });
+    assert.equal(mind.name, name);
+    await during(mind.ask(question));
+  }
+  assert.deepEqual(asked, ['deepseek-v4.1-flash', 'openai/gpt-oss-120b', 'openai/gpt-oss-120b:free']);
+  assert.equal(byKey({ key: 'щось інше', fetch }), null);
+  const poor = new Mind({ door: byKey({ key: `sk-${'a'.repeat(32)}`, fetch: async url => (url.endsWith('/models') ? fetch(url, { headers: { Authorization: 'Bearer x' } }) : { status: 402, json: async () => ({ error: { message: 'Insufficient Balance' } }) }) }) });
+  await assert.rejects(during(poor.ask(question)), /закінчились гроші/);
+});
+
+test('кожна AI дивиться на ті самі графіки окремо; хто мовчить чи вигадує, того не чути', async () => {
+  const opinion = (number, direction, confidence, entry = 'добра') => ({ number, direction, confidence, entry, reason: 'бо так' });
+  const first = google(() => text(JSON.stringify({ pairs: [opinion(1, 'вгору', 8), opinion(2, 'вниз', 30, 'погана'), opinion(3, 'кудись', 5)] })));
+  const second = cloudflare(() => said(JSON.stringify({ pairs: [opinion(2, 'не бачу', 2)] }))), silent = cloudflare(() => { throw new Error('3040: out of capacity'); });
+  const minds = new Advisor([first.gemini, second.mind, silent.mind]);
+  const found = await during(minds.analyse([1, 1, 1].map((side, i) => ({ side, sight: { пара: `P${i}` } })), 7000));
+  assert.deepEqual(found.map(list => list.map(({ name, side, confidence, entry }) => [name, side, confidence, entry])), [[['Gemini', 1, 8, true]], [['Gemini', -1, 10, false], ['Cloudflare', 0, 2, true]], []]);
+  assert.doesNotMatch(second.asked[0].messages[1].content, /side|напрямок бота/, 'бот не підказує свого напрямку');
+  assert.equal(support(found[0], 1), 0.8);
+  assert.ok(support(found[1], 1) < -0.5 && support([], 1) === 0);
 });
