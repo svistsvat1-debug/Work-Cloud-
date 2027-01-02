@@ -415,10 +415,13 @@ export const zonesMenu = now => ({
   buttons: pairs(Object.entries(ZONES).map(([zone, name]) => [`${name} ${clock(now, zone)}`, `zone:${zone}`]), 2),
 });
 
+const BOTH_RULES = Object.values(BOOMERANG.results).reduce(([a, b], [c, d]) => [a + c, b + d]);
+const deals = ([wins, losses]) => `${wins + losses} ${plural(wins + losses, 'угоди', 'угод', 'угод')}`;
+
 /** Sent once after an update that has changed the keyboard, see VERSION in bot.js. */
 export const UPDATE = `🆕 <b>Я оновився.</b>
 
-🪃 <b>Новий сильний сигнал «Бумеранг».</b> Найпрохідніша стратегія з усіх, які я перебрав: 6 років, ${percent(shareOf(Object.values(BOOMERANG.results).reduce(([a, b], [c, d]) => [a + c, b + d])), 1)} у плюс. У будні пришлю сам і підкажу ставку для догонів 1-2-4. Торгувати нею можна й без мене: правила – «📚 Правила» → «Бумеранг».
+🪃 <b>Новий сильний сигнал «Бумеранг».</b> Найпрохідніша зі свічкових та індикаторних стратегій, які я перебрав: за 6 років у плюс ${percent(shareOf(BOTH_RULES), 1)} із ${deals(BOTH_RULES)}. У будні пришлю сам і підкажу ставку для догонів 1-2-4. Торгувати нею можна й без мене: правила – «📚 Правила» → «Бумеранг».
 🔁 <b>Догони порахував</b>: скільки виграє кожен і скільки серій не відпрацює до 3-го й до 6-го – «📚 Правила» → «Догони».
 
 Кнопки внизу тепер такі:
