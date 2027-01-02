@@ -22,6 +22,8 @@ export class FakeBroker {
   late = () => 0; // (t) => ms: how long after its birth a tick appears in the history
   quiet = () => false; // (t, symbol) => true: this pair has no tick at this moment
   shift = () => 0; // (t, symbol) => how far the price is from the usual one
+  frozen = () => false; // (symbol) => true: the price of this pair never changes
+  hours = {}; // symbol -> { active, closesAt, opensAt } of a pair that is not open all the time
   online = true;
 
   /** @param {{ pairs?: Record<string, number>, shiftMs?: number }} options pairs: symbol -> payout; shiftMs: server clock minus UTC */
@@ -47,7 +49,7 @@ export class FakeBroker {
     for (const socket of this.sockets) socket.event('updateAssets', this.assetRows());
   }
 
-  assetRows() { return Object.entries(this.pairs).map(([symbol, payout]) => assetRow(symbol, payout)); }
+  assetRows() { return Object.entries(this.pairs).map(([symbol, payout]) => assetRow(symbol, payout, this.hours[symbol])); }
 
   /** All ticks with from <= time <= to that exist by now, as [UTC ms, price]. */
   ticks(from, to, symbol = this.symbols[0]) {
@@ -75,7 +77,7 @@ export class FakeBroker {
     return forming ? [...closed, forming] : closed;
   }
 
-  price(t, symbol) { return Math.round(1e5 * (priceAt(t) + this.shift(t, symbol))) / 1e5; }
+  price(t, symbol) { return this.frozen(symbol) ? 1 : Math.round(1e5 * (priceAt(t) + this.shift(t, symbol))) / 1e5; }
 
   serverSeconds(t) { return (t + this.shiftMs) / 1000; }
 
@@ -152,10 +154,11 @@ class FakeSocket extends EventTarget {
 }
 
 /** A row of updateAssets with the columns where the real server keeps them. */
-export function assetRow(symbol, payout, active = true) {
+export function assetRow(symbol, payout, { active = true, closesAt = null, opensAt = null } = {}) {
   const otc = symbol.endsWith('_otc');
   const expiries = [60, 120, 180, 300, ...(otc ? [600, 900, 1800, 2700, 3600, 7200, 10_800, 14_400] : [])].map(time => ({ time }));
-  return [1, symbol, symbol.replace('_otc', ' OTC'), 'currency', 5, payout, 60, 30, 3, otc ? 1 : 0, 0, 0, [], 0, active, expiries, 0, 5, 0];
+  const closes = closesAt ? (closesAt + SERVER_SHIFT_MS) / SECOND : active ? 0 : -1, opens = opensAt ? (opensAt + SERVER_SHIFT_MS) / SECOND : -1;
+  return [1, symbol, symbol.replace('_otc', ' OTC'), 'currency', 5, payout, 60, 30, 3, otc ? 1 : 0, 0, 0, [], 0, active, expiries, closes, 5, opens];
 }
 
 export function startClock(now = START) {

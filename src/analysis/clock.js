@@ -1,21 +1,26 @@
-// Moves that come back every trading day at the same minute.
+// Moves that come back by the clock.
 //
-// The real currency market lives by a timetable: central banks compare rates, reports come out, big orders are filled at
-// fixed times. At a few such minutes a pair has gone the same way on most days, month after month. They follow the clock
-// of Frankfurt or New York, summer time included, so every event keeps its own zone. Only the real pairs have them: an OTC
-// price knows nothing of the market. Found and measured by `npm run study -- clock`.
+// The real currency market lives by a timetable, and two kinds of its moments move prices the same way again and again:
+//  - `clock`: at a few fixed minutes of the day, or of one weekday, a pair goes the same way most of the time, month
+//    after month. Central banks compare rates, big orders are filled at set times.
+//  - `news`: right before scheduled news (src/knowledge/calendar.js) those who quote currencies step aside, the gap
+//    between buying and selling widens, and the price on the chart sinks. When the news is out they come back, and so
+//    does the price. That makes two events: `before`, an option down for the last minute, and `after`, one up for the first.
+// They follow the clock of Frankfurt or New York, summer time included, so every event keeps its own zone. Only the real
+// pairs have them: an OTC price knows nothing of the market. Measured by `npm run study -- clock` and `-- news`.
 
+import { RELEASES } from '../knowledge/calendar.js';
 import { CLOCK } from '../knowledge/clock.js';
+import { NEWS } from '../knowledge/news.js';
 import { PERIODS, downloadCandles } from '../quotes/history.js';
 
 const MINUTE = 60_000;
 const DAY = 86_400_000;
-const LATE = PERIODS.s5 * 1000; // nobody presses the button at the very moment
+const PHASES = { before: { offset: -1, side: -1 }, after: { offset: 0, side: 1 } }; // offset: minutes from the news to the opening
+/** Seconds between the right moment and the opening for which results are counted: nobody presses the button quite in time. */
+export const ENTRIES = { clock: [5], news: [-5, 0, 5] };
 const SETTLED = 10 * MINUTE; // after this time the broker has all candles of an event
 const REMEMBERED = 90 * DAY; // how far back a bot that was switched off looks for the events it has missed
-const FRESH = 60; // trading days; the older ones only prove that the event is no accident
-const TRUST = 200; // as many fresh days would weigh as much as the whole past
-const DISCOUNT = 0.65; // the best of many minutes always looked better in the past than it turns out to be. Both fit the blind test
 
 const formats = new Map();
 /** How far the clock of a zone is from UTC at a moment. */
@@ -25,60 +30,113 @@ function shiftOf(zone, t) {
   return Date.UTC(part.year, part.month - 1, part.day, part.hour, part.minute) - Math.floor(t / MINUTE) * MINUTE;
 }
 
-/** When the clock of `zone` shows `at` («14:09») on trading days, from <= time < to. */
-export function timesOf({ zone, at }, from, to) {
+/**
+ * When an event comes, from <= time < to: `offset` minutes after the clock of `zone` shows `at` («14:09») on trading days,
+ * on only one of them («weekday»: 1 is Monday), or on the local `days` («2027-01-13»), a Set or the keys of a Map.
+ */
+export function timesOf({ zone, at, offset = 0, weekday = null, days = null }, from, to) {
   const [hours, minutes] = at.split(':').map(Number);
-  const times = [];
-  for (let day = Math.floor(from / DAY) - 1; day * DAY < to + DAY; day++) {
+  const first = Math.floor(from / DAY) - 1, last = Math.ceil(to / DAY) + 1;
+  const numbers = days ? Array.from(days.keys(), day => Date.parse(day) / DAY).filter(day => day >= first && day <= last) : Array.from({ length: last - first + 1 }, (_, i) => first + i);
+  return numbers.filter(day => weekday === null || (day + 4) % 7 === weekday).map(day => {
     const local = day * DAY + (hours * 60 + minutes) * MINUTE;
-    const t = local - shiftOf(zone, local);
-    const weekday = new Date(t).getUTCDay();
-    if (t >= from && t < to && weekday > 0 && weekday < 6) times.push(t);
-  }
-  return times;
+    return local - shiftOf(zone, local) + offset * MINUTE;
+  }).filter(t => t >= from && t < to && new Date(t).getUTCDay() % 6).sort((a, b) => a - b);
+}
+const dayOf = local => new Date(local).toISOString().slice(0, 10);
+
+/** The calendar as events. `groups`: what is known about the prices, see src/knowledge/news.js; a phase without it is left out. */
+export function newsEvents(releases, { until, groups }) {
+  const taken = new Set();
+  return Object.entries(releases).flatMap(([id, { zone, at, news }]) => {
+    const days = new Map(); // day -> what comes out
+    for (const [name, list] of Object.entries(news)) for (const day of list) if (!taken.has(`${zone} ${at} ${day}`)) days.set(day, [...(days.get(day) ?? []), name]);
+    for (const day of days.keys()) taken.add(`${zone} ${at} ${day}`);
+    return Object.keys(PHASES).filter(phase => groups[id]?.[phase]).map(phase => ({
+      kind: 'news', id: `${id} ${phase}`, phase, zone, at, offset: PHASES[phase].offset, side: PHASES[phase].side, minutes: 1, days, until, ...groups[id][phase],
+    }));
+  });
 }
 
-/** Where the price went during an option opened at t, a little late as by hand: 1 up, -1 down, 0 nowhere or no trading. */
-export async function moveAt(client, symbol, t, minutes) {
-  const open = t + LATE, close = open + minutes * MINUTE;
-  const candles = await downloadCandles(client, symbol, PERIODS.s5, t - MINUTE, close);
+/** Where the price went during an option, for every entry: 1 up, -1 down, 0 nowhere or no trading. */
+export async function movesAt(client, symbol, t, minutes, entries) {
+  const candles = await downloadCandles(client, symbol, PERIODS.s5, t - MINUTE, t + (minutes * 60 + Math.max(...entries)) * 1000);
   const priceAt = moment => candles.findLast(candle => candle.t < moment)?.c;
-  return Math.sign(priceAt(close) - priceAt(open)) || 0;
+  return entries.map(late => {
+    const open = t + late * 1000;
+    return Math.sign(priceAt(open + minutes * MINUTE) - priceAt(open)) || 0;
+  });
 }
 
-/** Chance of an event to work once more: the past with a discount, corrected by the fresh days. */
+// How much the past is worth. Both rules fit their blind tests: what they promised is what came.
+
+const FRESH = 60; // trading days; the older ones only prove that the event is no accident
+const TRUST = 200; // as many fresh days would weigh as much as the whole past
+const DISCOUNT = 0.65; // the best of many minutes always looked better in the past than it turns out to be
+
+/** Chance of a daily event to work once more: the past with a discount, corrected by the fresh days. */
 export function chanceOf({ wins, losses, freshWins, freshLosses }) {
   const past = 0.5 + DISCOUNT * (wins / (wins + losses) - 0.5);
   return (past * TRUST + freshWins) / (TRUST + freshWins + freshLosses);
 }
 
-export class ClockWatch {
-  #sql; #feed; #now; #until; #events;
-  #own = new Map(); // id of an event and a pair -> what the bot has seen since the study: Map(t -> 1 right, -1 wrong, 0 no trading)
+const LATEST = 30; // days of news: more of them would only hide a change
+const DOUBT = 30; // as many days of one pair weigh as much as what all pairs did
 
-  /** @param {{ sql: object, feed: object, clock?: { until: number, events: object[] } }} options clock: see src/knowledge/clock.js */
-  constructor({ sql, feed, clock = CLOCK, now = Date.now }) {
+/** Half of it as if opened in time, half as if five seconds early or late: a person is somewhere between. */
+const mix = ([early, inTime, late]) => (early + 2 * inTime + late) / 4;
+
+/** Such a share of wins. @param {number[]} row wins and losses for every entry, one after another */
+export const shareOf = row => mix([0, 2, 4].map(i => (row[i] + row[i + 1] ? row[i] / (row[i] + row[i + 1]) : 0.5)));
+
+/**
+ * Chance of a move at the news to come once more.
+ * @param {number[]} row of the study, see shareOf()
+ * @param {number} usual share of wins of all pairs together
+ * @param {number[][]} own what the bot has seen since, the oldest first: 1 right, -1 wrong, 0 nothing, for every entry
+ */
+export function newsChance(row, usual, own = []) {
+  const last = own.slice(-LATEST), known = Math.min(row[2] + row[3], LATEST) * (1 - last.length / LATEST);
+  const fresh = last.reduce((sum, results) => sum + mix(results.map(result => (result + 1) / 2)), 0);
+  return (shareOf(row) * known + fresh + usual * DOUBT) / (known + last.length + DOUBT);
+}
+
+export class ClockWatch {
+  #sql; #feed; #now; #events;
+  /** The last day of the calendar of news, «2027-12-30». */
+  lastNews;
+  #own = new Map(); // id of an event and a pair -> what the bot has seen since the study: Map(t -> results, one for every entry)
+
+  /**
+   * @param {object} options
+   * @param {{ until: number, events: object[] }} [options.clock] see src/knowledge/clock.js
+   * @param {{ until: number, groups: object }} [options.news] see src/knowledge/news.js
+   * @param {object} [options.releases] see src/knowledge/calendar.js
+   */
+  constructor({ sql, feed, clock = CLOCK, news = NEWS, releases = RELEASES, now = Date.now }) {
     this.#sql = sql;
     this.#feed = feed;
     this.#now = now;
-    this.#until = clock.until;
-    this.#events = clock.events.map(event => ({ ...event, ids: Object.fromEntries(Object.keys(event.pairs).map(symbol => [symbol, `${event.zone} ${event.at} ${event.minutes} ${symbol}`])) }));
-    sql.exec('CREATE TABLE IF NOT EXISTS clock_days (id TEXT, t INTEGER, result INTEGER, PRIMARY KEY (id, t)) WITHOUT ROWID');
-    for (const { ids } of this.#events) for (const id of Object.values(ids)) this.#own.set(id, new Map());
-    for (const { id, t, result } of sql.exec('SELECT id, t, result FROM clock_days WHERE t >= ? ORDER BY t', this.#until)) this.#own.get(id)?.set(t, result);
+    this.#events = [
+      ...clock.events.map(event => ({ ...event, kind: 'clock', id: [event.zone, event.weekday, event.at, event.minutes].filter(Boolean).join(' '), until: clock.until })),
+      ...newsEvents(releases, news),
+    ];
+    this.lastNews = Object.values(releases).flatMap(release => Object.values(release.news).flat()).sort().at(-1);
+    sql.exec('CREATE TABLE IF NOT EXISTS clock_days (id TEXT, t INTEGER, results TEXT, PRIMARY KEY (id, t)) WITHOUT ROWID');
+    for (const event of this.#events) for (const symbol of Object.keys(event.pairs)) this.#own.set(`${event.id} ${symbol}`, new Map());
+    const oldest = Math.min(now(), ...this.#events.map(({ until }) => until));
+    for (const { id, t, results } of sql.exec('SELECT id, t, results FROM clock_days WHERE t >= ? ORDER BY t', oldest)) this.#own.get(id)?.set(t, JSON.parse(results));
   }
 
   /**
    * The events between two moments in order of time, each with its pairs. The pairs of one event move together, so only
-   * one of them is worth a stake.
-   * @returns {{ at: number, minutes: number, note: string | null, pairs: { symbol: string, side: number, chance: number,
-   *   wins: number, losses: number, freshWins: number, freshLosses: number }[] }[]}
+   * one of them is worth a stake. `release`: when the news comes out, `news`: which.
+   * @returns {{ kind: 'clock' | 'news', at: number, minutes: number, weekday?: number, note?: string, phase?: 'before' | 'after', release?: number, news?: string[],
+   *   pairs: { symbol: string, side: number, chance: number, wins: number, losses: number }[] }[]}
    */
   moments(from, to) {
-    return this.#events.flatMap(event => timesOf(event, from, to).map(at => ({
-      at, minutes: event.minutes, note: event.note ?? null,
-      pairs: Object.keys(event.pairs).map(symbol => ({ symbol, side: event.pairs[symbol][0], ...this.#record(event, symbol) })),
-    }))).sort((a, b) => a.at - b.at);
+    return this.#events.flatMap(event => timesOf(event, from, to).map(at => ({ ...describe(event, at), pairs: Object.keys(event.pairs).map(symbol => this.#record(event, symbol)) })))
+      .sort((a, b) => a.at - b.at);
   }
 
   /**
@@ -86,30 +144,51 @@ export class ClockWatch {
    * Returns how many requests it took, at most `maxRequests`; the rest waits for the next call.
    */
   async catchUp(maxRequests) {
-    const now = this.#now(), since = Math.max(this.#until, now - REMEMBERED);
-    const missing = this.#events.flatMap(event => timesOf(event, since, now - SETTLED).flatMap(t => Object.keys(event.pairs)
-      .filter(symbol => !this.#own.get(event.ids[symbol]).has(t)).map(symbol => ({ event, symbol, t })))).slice(0, maxRequests);
+    const now = this.#now();
+    const missing = this.#events.flatMap(event => timesOf(event, Math.max(event.until, now - REMEMBERED), now - SETTLED).flatMap(t => Object.keys(event.pairs)
+      .filter(symbol => !this.#own.get(`${event.id} ${symbol}`).has(t)).map(symbol => ({ event, symbol, t })))).slice(0, maxRequests);
     if (!missing.length) return 0;
     const client = await this.#feed.client({ bulk: true });
     const error = (await Promise.allSettled(missing.map(async ({ event, symbol, t }) => {
-      const id = event.ids[symbol], result = await moveAt(client, symbol, t, event.minutes) * event.pairs[symbol][0];
-      this.#sql.exec('INSERT OR REPLACE INTO clock_days VALUES (?, ?, ?)', id, t, result);
-      this.#own.get(id).set(t, result);
+      const id = `${event.id} ${symbol}`, side = sideOf(event, symbol);
+      const results = (await movesAt(client, symbol, t, event.minutes, ENTRIES[event.kind])).map(move => move * side || 0);
+      this.#sql.exec('INSERT OR REPLACE INTO clock_days VALUES (?, ?, ?)', id, t, JSON.stringify(results));
+      this.#own.get(id).set(t, results);
     }))).find(({ status }) => status === 'rejected')?.reason;
     if (error) throw error;
     return missing.length;
   }
 
   /** Everything known about one pair at one event: the study and what the bot has added to it. */
-  #record({ ids, pairs }, symbol) {
-    const [, wins, losses, freshWins, freshLosses] = pairs[symbol];
-    const own = [...this.#own.get(ids[symbol])].filter(([, result]) => result).sort(([a], [b]) => a - b).map(([, result]) => result);
-    const won = results => results.filter(result => result > 0).length;
-    const last = own.slice(-FRESH), left = 1 - last.length / FRESH; // the fresh days of the study grow old
-    const all = {
-      wins: wins + won(own), losses: losses + own.length - won(own),
-      freshWins: Math.round(freshWins * left) + won(last), freshLosses: Math.round(freshLosses * left) + last.length - won(last),
-    };
-    return { ...all, chance: chanceOf(all) };
+  #record(event, symbol) {
+    const own = [...this.#own.get(`${event.id} ${symbol}`)].sort(([a], [b]) => a - b).map(([, results]) => results).filter(results => results.some(Boolean));
+    return { symbol, side: sideOf(event, symbol), ...(event.kind === 'news' ? newsRecord(event.pairs[symbol], event.usual, own) : dailyRecord(event.pairs[symbol], own.map(([result]) => result))) };
   }
+}
+
+const sideOf = (event, symbol) => event.side ?? event.pairs[symbol][0];
+
+function describe({ kind, minutes, weekday, note, phase, zone, offset, days }, at) {
+  if (kind === 'clock') return { kind, at, minutes, weekday, note };
+  const release = at - offset * MINUTE;
+  return { kind, at, minutes, phase, release, news: days.get(dayOf(release + shiftOf(zone, release))) };
+}
+
+const count = (results, sign) => results.filter(result => result === sign).length;
+
+function dailyRecord([, wins, losses, freshWins, freshLosses], own) {
+  const last = own.slice(-FRESH), left = 1 - last.length / FRESH; // the fresh days of the study grow old
+  const all = {
+    wins: wins + count(own, 1), losses: losses + count(own, -1),
+    freshWins: Math.round(freshWins * left) + count(last, 1), freshLosses: Math.round(freshLosses * left) + count(last, -1),
+  };
+  return { ...all, chance: chanceOf(all) };
+}
+
+function newsRecord(row, usual, own) {
+  const [inTime, late] = [1, 2].map(entry => own.map(results => results[entry]));
+  return {
+    wins: row[2] + count(inTime, 1), losses: row[3] + count(inTime, -1), lateWins: row[4] + count(late, 1), lateLosses: row[5] + count(late, -1),
+    chance: newsChance(row, usual, own),
+  };
 }

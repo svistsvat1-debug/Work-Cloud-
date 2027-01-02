@@ -28,12 +28,13 @@ src/quotes/     feed                        повні тіки: живий по
   │             candles, history            свічки з тіків; свічки за минулі роки
   │             recorder, archive, book     щохвилинний цикл; запис у SQLite; останні свічки всіх таймфреймів
 src/analysis/   sync → returns              повернення OTC до ринку: модель → стан кожної пари. Звідси сильні сигнали
-  │             clock                       рухи справжніх пар за годинником. Теж сильні сигнали
+  │             clock                       рухи справжніх пар біля новин і за годинником. Теж сильні сигнали
   │             structure → setups          свічки → екстремуми, злами, зони → 60 сетапів
   │             technical, memory, teacher  перевірка сетапу на цій парі; пам'ять; щоденний урок
   │             analyst, journal            вибір найкращої угоди; щоденник сигналів і результатів
 src/knowledge/  rules, principles           правила з джерелами, показуються в Telegram і йдуть у Gemini
-  │             measured, clock             як часто виграє кожен сетап; події за годинником (пише `npm run study`)
+  │             calendar                    дні й години важливих новин, вписані руками з офіційних календарів
+  │             measured, clock, news       як часто виграє кожен сетап; рухи за годинником і біля новин (пише `npm run study`)
 src/ai/         gemini, advisor             друга думка й відповіді на запитання
 src/telegram/   api, texts, bot             розмова з власником
 src/bot.js      Bot                         усе разом: update() і work() щохвилини
@@ -61,7 +62,7 @@ await bot.recorder.ticks('EURUSD_otc', from, to);            // тіки: з п�
 await downloadCandles(await bot.feed.client({ bulk: true }), 'EURUSD_otc', PERIODS.m1, from, to); // минулі роки
 bot.archive.payouts(from, to);                               // якими були виплати насправді
 bot.analyst.returns();                                       // кандидати на повернення, найвигідніший перший
-bot.analyst.events(from, to);                                // найкраща пара кожної події за годинником
+bot.analyst.events(from, to);                                // найкраща пара кожної події: за годинником і біля новин
 await bot.analyst.technical({ minPayout: 70 });              // технічні сетапи просто зараз
 ```
 
@@ -69,6 +70,6 @@ await bot.analyst.technical({ minPayout: 70 });              // технічні
 
 1. Сетап – це рядок у `src/analysis/setups.js` і правило з джерелом у `src/knowledge/rules.js`. Тест сам перевірить, що дзеркальний графік дає дзеркальний сигнал і що сетап не бачить майбутнього.
 2. `npm run study -- download`, потім `npm run study -- setups`: скільки разів він виграв на історії всіх пар.
-3. Сильним сигнал можна назвати, лише коли перевага видна на даних, яких правило не бачило, у кожному місяці й після виплати. Досі її мають лише повернення до ринку й рухи за годинником, див. [docs/SIGNALS.md](docs/SIGNALS.md).
+3. Сильним сигнал можна назвати, лише коли перевага видна на даних, яких правило не бачило, у кожному місяці й після виплати. Досі її мають лише повернення до ринку, рухи біля новин і за годинником, див. [docs/SIGNALS.md](docs/SIGNALS.md).
 
 Перш ніж перевіряти щось на історії, прочитай «Пастки» в [docs/QUOTES.md](docs/QUOTES.md).

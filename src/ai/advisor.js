@@ -78,8 +78,14 @@ export function describe({ kind, asset, expiry, side, chance, view }) {
   }
   if (kind === 'clock') {
     return {
-      ...common, тип: 'щоденний рух за годинником', 'скільки днів за весь час так і було / ні': [view.wins, view.losses],
-      'за останні 60 торгових днів так / ні': [view.freshWins, view.freshLosses], ...(view.note ? { пояснення: view.note } : {}),
+      ...common, тип: `${view.weekday ? 'щотижневий' : 'щоденний'} рух за годинником`, 'скільки разів так і було / ні': [view.wins, view.losses],
+      'за останні 60 разів так / ні': [view.freshWins, view.freshLosses], ...(view.note ? { пояснення: view.note } : {}),
+    };
+  }
+  if (kind === 'news') {
+    return {
+      ...common, тип: view.phase === 'before' ? 'остання хвилина перед новинами' : 'перша хвилина після новин', новини: view.news,
+      'скільки разів так і було / ні, якщо відкрити вчасно': [view.wins, view.losses], 'якщо запізнитися на 5 секунд': [view.lateWins, view.lateLosses],
     };
   }
   const setup = ({ id, frame, side: direction, wins, losses, freshWins, freshLosses }) => ({

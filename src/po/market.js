@@ -39,8 +39,13 @@ function parseAsset(row) {
     active: row[14] === true,
     expiries: (row[15] ?? []).map(item => item.time), // seconds
     minExpiry: row[17], // seconds
+    closesAt: row[16] > 0 ? toUtcMs(row[16]) : null, // when trading ends, if it goes on now and ever ends
+    opensAt: row[18] > 0 ? toUtcMs(row[18]) : null, // when it begins again, if it does not go on now
   };
 }
+
+/** Whether an option on the pair can live from one moment to another. What the broker has not told counts as open. */
+export const isTraded = ({ active, opensAt, closesAt }, from, to) => (active ? !(from < closesAt && to > closesAt) : !(from < opensAt));
 
 /**
  * Translates a decoded server event into a market event, or null when it carries no market data.

@@ -3,19 +3,20 @@
 
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
-import { chanceOf, moveAt, timesOf } from '../src/analysis/clock.js';
+import { ENTRIES, chanceOf, movesAt, newsChance, newsEvents, shareOf, timesOf } from '../src/analysis/clock.js';
 import { WALKS } from '../src/analysis/seed.js';
 import { ReturnWatch } from '../src/analysis/returns.js';
 import { toSeries } from '../src/analysis/series.js';
 import { Chart } from '../src/analysis/setups.js';
 import { FRAMES, learn } from '../src/analysis/technical.js';
+import { RELEASES } from '../src/knowledge/calendar.js';
 import { CLOCK } from '../src/knowledge/clock.js';
 import { Link } from '../src/po/link.js';
 import { openNodeSocket } from '../src/po/sockets.js';
 import { mergeCandles } from '../src/quotes/candles.js';
 import { QuoteFeed } from '../src/quotes/feed.js';
 import { PERIODS, downloadCandles } from '../src/quotes/history.js';
-import { ClockCounts, ZONES, timeOf } from './clocks.js';
+import { ClockCounts, EVERY_DAY, ZONES, timeOf } from './clocks.js';
 import { openStorage } from './sqlite.js';
 
 const HELP = `Готує дані, з якими бот починає роботу.
@@ -24,8 +25,10 @@ const HELP = `Готує дані, з якими бот починає робо�
   npm run study -- walks again      те саме, але ще раз уважно переглянути весь час від останніх повернень (чверть години)
   npm run study -- download         історія всіх пар для перевірки сетапів → data/study (півтори години, можна зупиняти)
   npm run study -- setups           як часто виграє кожен сетап на завантаженій історії → src/knowledge/measured.js
-  npm run study -- clock            у які хвилини справжні пари щодня йдуть в один бік → src/knowledge/clock.js
-                                    (перший раз – години дві, можна зупиняти; потім лише нові місяці)`;
+  npm run study -- clock            у які хвилини дня чи тижня справжні пари йдуть в один бік → src/knowledge/clock.js
+                                    (перший раз – години дві, можна зупиняти; потім лише нові місяці)
+  npm run study -- news             як ідуть справжні пари перед новинами з src/knowledge/calendar.js і після них
+                                    → src/knowledge/news.js (двадцять хвилин; раз на рік, коли допишеш нові дні)`;
 
 const DAY = 86_400_000;
 const FOLDER = process.env.STUDY_FOLDER ?? 'data/study';
@@ -39,10 +42,16 @@ const CONNECTIONS = 8;
 const CLOCK_BLOCKS = 22; // months of minutes behind the clock
 const CLOCK_TEST = 6; // the first months, which the blind test only learns from
 const S5_BEGIN = Date.UTC(2025, 4, 15); // the broker has no candles of five seconds before
+const NEWS_LEAST = 0.65; // chance of a pair that is worth keeping in the table of the news: in the blind test lower ones did not pay
+const NEWS_DAYS = 5; // of a pair at such news, before anything is said about it
+const NEWS_FEW = 10; // as many days of one kind of news weigh as much as what all other kinds did
+const NEWS_PAIRS = 10; // at most so many of them for one event
+const DAYS = ['щодня', 'пн', 'вт', 'ср', 'чт', 'пт'];
+const STILL = 30 * DAY; // a pair without a move for so long is frozen: the broker lists it, but its price stands still
 /** Row of a file: 5 x Int32 = [minute since the epoch, o, h, l, c], the prices multiplied by 10^digits. */
 const fileOf = (source, symbol, block) => `${FOLDER}/${source}/${encodeURIComponent(symbol)}.${block}.bin`;
 
-const commands = { walks: saveWalks, download, setups: measure, clock: studyClock };
+const commands = { walks: saveWalks, download, setups: measure, clock: studyClock, news: studyNews };
 const command = commands[process.argv[2]];
 if (command) await command(); else console.log(HELP);
 process.exit(0);
@@ -116,7 +125,7 @@ async function inParallel(jobs, doOne) {
     for (let job; (job = left.shift());) {
       try {
         results.push(await doOne(job, await link.client()));
-        if (results.length % 20 === 0) console.log(`Готово ${results.length}, лишилося ${jobs.length - results.length}`);
+        if (results.length % Math.max(20, Math.ceil(jobs.length / 2000) * 100) === 0) console.log(`Готово ${results.length}, лишилося ${jobs.length - results.length}`);
       } catch (error) {
         console.log(`  ${error.message}, пізніше спробую ще`);
         left.push(job);
@@ -128,6 +137,25 @@ async function inParallel(jobs, doOne) {
   return results;
 }
 
+/**
+ * Results of options, see movesAt(). They are kept on the disk, so that a study can be stopped, repeated and extended
+ * without asking the broker for the same seconds again.
+ * @param {{ symbol: string, t: number, minutes: number, entries: number[] }[]} options
+ * @returns {Promise<object[]>} the same options with `moves`
+ */
+async function measureMoves(options) {
+  const path = `${FOLDER}/${process.argv[2]}.json`, keyOf = ({ symbol, t, minutes, entries }) => `${symbol} ${t / 60_000} ${minutes} ${entries}`;
+  const known = new Map(Object.entries(JSON.parse(await readFile(path).catch(() => '{}'))));
+  const keep = () => save(path, JSON.stringify(Object.fromEntries(known)));
+  let fresh = 0;
+  await inParallel(options.filter(option => !known.has(keyOf(option))), async ({ symbol, t, minutes, entries, ...rest }, client) => {
+    known.set(keyOf({ symbol, t, minutes, entries, ...rest }), await movesAt(client, symbol, t, minutes, entries));
+    if (++fresh % 2000 === 0) await keep();
+  });
+  if (fresh) await keep();
+  return options.map(option => ({ ...option, moves: known.get(keyOf(option)) }));
+}
+
 /** Finds the events of the clock on candles of a minute, tests the search blindly, then measures every event by seconds. */
 async function studyClock() {
   const pairs = (await saveAssets()).filter(({ otc, type }) => !otc && type === 'currency');
@@ -137,42 +165,103 @@ async function studyClock() {
 
   const monthOf = t => new Date(t).getUTCFullYear() * 12 + new Date(t).getUTCMonth();
   const until = ANCHOR - newest * SOURCES.m1.blockMs, from = until - CLOCK_BLOCKS * SOURCES.m1.blockMs;
-  const counts = new ClockCounts(pairs.map(({ symbol }) => symbol), monthOf(from), monthOf(until - 1) - monthOf(from) + 1);
+  const releases = Object.values(RELEASES).flatMap(({ zone, at, news }) => timesOf({ zone, at, days: new Set(Object.values(news).flat()) }, from, until));
+  const busy = new Set(releases.flatMap(t => [-3, -2, -1, 0, 1, 2].map(minute => t / 60_000 + minute)));
+  const counts = new ClockCounts(pairs.map(({ symbol }) => symbol), monthOf(from), monthOf(until - 1) - monthOf(from) + 1, busy);
   for (const { symbol } of pairs) for (const block of [...blocks].reverse()) counts.add(symbol, await readRows('m1', symbol, block));
 
   console.log('\nСліпа перевірка: події кожного місяця обрано лише за попередніми, одна угода на подію.');
   const trades = []; // [month, event, pair]
   for (let month = CLOCK_TEST; month < counts.months; month++) for (const event of counts.events(month)) {
-    trades.push([counts.from + month, `${ZONES[event.zone]} ${timeOf(event.minute)}, ${event.length} хв`, event.pairs.reduce((a, b) => (chance(b) > chance(a) ? b : a))]);
+    trades.push([counts.from + month, `${DAYS[event.weekday]}, ${ZONES[event.zone]} ${timeOf(event.minute)}, ${event.length} хв`, event.pairs.reduce((a, b) => (chance(b) > chance(a) ? b : a))]);
   }
   const won = list => list.reduce((sum, [,, { next: [wins] }]) => sum + wins, 0), of = list => list.reduce((sum, [,, { next: [wins, losses] }]) => sum + wins + losses, 0);
   for (const [month, list] of Map.groupBy(trades, ([month]) => month)) console.log(`  ${month % 12 + 1}.${Math.floor(month / 12)}: подій ${list.length}, у плюс ${won(list)} з ${of(list)}`);
   for (const [name, list] of Map.groupBy(trades, ([, name]) => name)) console.log(`  ${name}: місяців ${list.length}, у плюс ${won(list)} з ${of(list)}`);
-  const promised = trades.reduce((sum, trade) => sum + chance(trade[2]) * of([trade]), 0) / of(trades);
-  console.log(`Разом у плюс ${(100 * won(trades) / of(trades)).toFixed(1)}% із ${of(trades)} угод, обіцяно ${(100 * promised).toFixed(1)}%\n`);
+  for (const [kind, list] of Map.groupBy(trades, ([, name]) => (name.startsWith(DAYS[EVERY_DAY]) ? 'щоденні' : 'щотижневі'))) {
+    const promised = list.reduce((sum, trade) => sum + chance(trade[2]) * of([trade]), 0) / of(list);
+    console.log(`Разом ${kind}: у плюс ${(100 * won(list) / of(list)).toFixed(1)}% із ${of(list)} угод, обіцяно ${(100 * promised).toFixed(1)}%`);
+  }
 
   const events = [];
-  for (const { zone, minute, length, pairs: taking } of counts.events()) {
-    const event = { zone: ZONES[zone], at: timeOf(minute), minutes: length };
+  for (const { zone, weekday, minute, length, pairs: taking } of counts.events()) {
+    const event = { zone: ZONES[zone], ...(weekday !== EVERY_DAY && { weekday }), at: timeOf(minute), minutes: length };
     const days = timesOf(event, Math.max(from, S5_BEGIN), until);
-    const results = new Map(taking.map(({ symbol }) => [symbol, []]));
-    await inParallel(taking.flatMap(({ symbol, side }) => days.map(t => ({ symbol, side, t }))), async ({ symbol, side, t }, client) => {
-      const result = await moveAt(client, symbol, t, length) * side;
-      if (result) results.get(symbol).push([t, result]);
-    });
-    const share = list => [list.filter(([, result]) => result > 0).length, list.filter(([, result]) => result < 0).length];
-    const rows = taking.map(({ symbol, side }) => {
-      const all = results.get(symbol).sort(([a], [b]) => a - b), [wins, losses] = share(all), [freshWins, freshLosses] = share(all.slice(-60));
+    const measured = await measureMoves(taking.flatMap(({ symbol, side }) => days.map(t => ({ symbol, side, t, minutes: length, entries: ENTRIES.clock }))));
+    const results = Map.groupBy(measured.filter(({ moves: [move] }) => move), ({ symbol }) => symbol);
+    const share = list => [1, -1].map(sign => list.filter(result => result === sign).length);
+    const rows = taking.filter(({ symbol }) => results.get(symbol)?.at(-1).t > until - STILL).map(({ symbol, side }) => {
+      const all = results.get(symbol).map(({ moves: [move] }) => move * side), [wins, losses] = share(all), [freshWins, freshLosses] = share(all.slice(-60));
       return { symbol, row: [side, wins, losses, freshWins, freshLosses], chance: chanceOf({ wins, losses, freshWins, freshLosses }) };
     }).filter(({ chance }) => chance > 0.52).sort((a, b) => b.chance - a.chance); // less does not pay at any payout
-    console.log(`${event.zone} ${event.at}, ${length} хв: ${rows.map(({ symbol, row, chance: c }) => `${symbol} ${row[0] > 0 ? 'вгору' : 'вниз'} ${row[1]}:${row[2]} (${(100 * c).toFixed(0)}%)`).join(', ')}`);
-    const note = CLOCK.events.find(old => old.zone === event.zone && old.at === event.at)?.note; // written by hand
+    console.log(`${DAYS[weekday]}, ${event.zone} ${event.at}, ${length} хв: ${rows.map(({ symbol, row, chance: c }) => `${symbol} ${row[0] > 0 ? 'вгору' : 'вниз'} ${row[1]}:${row[2]} (${(100 * c).toFixed(0)}%)`).join(', ')}`);
+    const note = CLOCK.events.find(old => old.zone === event.zone && old.weekday === event.weekday && old.at === event.at)?.note; // written by hand
     events.push({ ...event, ...(note && { note }), pairs: Object.fromEntries(rows.map(({ symbol, row }) => [symbol, row])) });
   }
   const lines = events.sort((a, b) => a.at.localeCompare(b.at)).map(event => `    ${JSON.stringify(event)},`);
-  await save('src/knowledge/clock.js', `// Minutes of the day at which real pairs keep going the same way, see src/analysis/clock.js. Made by cli/study.js; the notes are written by hand.
-// pairs: symbol -> [side, wins, losses on all days since May 2025, wins, losses on the last 60 of them], for an option opened five seconds late.
+  await save('src/knowledge/clock.js', `// Minutes at which real pairs keep going the same way, see src/analysis/clock.js. Made by cli/study.js; the notes are written by hand.
+// weekday: 1 is Monday; without one the event comes on every trading day. pairs: symbol -> [side, wins, losses on all such
+// days since May 2025, wins, losses on the last 60 of them], for an option opened five seconds late.
 export const CLOCK = {\n  until: ${until},\n  events: [\n${lines.join('\n')}\n  ],\n};\n`);
+}
+
+/** Measures the minute before and the minute after every release of the calendar and tests the choice of the pair blindly. */
+async function studyNews() {
+  const symbols = (await saveAssets()).filter(({ otc, type }) => !otc && type === 'currency').map(({ symbol }) => symbol);
+  const until = Math.floor(Date.now() / DAY) * DAY;
+  const unknown = { before: { pairs: {} }, after: { pairs: {} } };
+  const events = newsEvents(RELEASES, { until, groups: Object.fromEntries(Object.keys(RELEASES).map(id => [id, unknown])) });
+  const measured = await measureMoves(events.flatMap(event => timesOf(event, S5_BEGIN, until).flatMap(t => symbols.map(symbol => ({ event, symbol, t, minutes: event.minutes, entries: ENTRIES.news })))));
+  const traded = measured.filter(({ moves }) => moves.some(Boolean)).map(({ event, symbol, t, moves }) => ({ event, symbol, t, results: moves.map(move => move * event.side || 0) }));
+  const rowsOf = Map.groupBy(traded, ({ event }) => event);
+  const frozen = new Set(symbols.filter(symbol => !traded.some(row => row.symbol === symbol && row.t > until - STILL)));
+  if (frozen.size) console.log(`Котировки стоять на місці: ${[...frozen].join(', ')}`);
+
+  /** Wins and losses for every entry, one after another. */
+  const sumUp = rows => ENTRIES.news.flatMap((_, entry) => [1, -1].map(sign => rows.filter(({ results }) => results[entry] === sign).length));
+  const daysIn = rows => new Set(rows.map(({ t }) => t)).size;
+  const past = (event, before) => (rowsOf.get(event) ?? []).filter(({ t }) => t < before);
+  const mean = list => list.reduce((sum, x) => sum + x, 0) / list.length;
+  /** What was known about an event at a moment: `usual` leans on the other kinds of news while its own days are few. */
+  const known = (event, before = Infinity) => {
+    const rows = past(event, before), days = daysIn(rows), own = shareOf(sumUp(rows));
+    const others = events.filter(other => other !== event && other.phase === event.phase).map(other => past(other, before)).filter(list => daysIn(list) >= NEWS_DAYS).map(list => shareOf(sumUp(list)));
+    const usual = others.length ? (own * days + mean(others) * NEWS_FEW) / (days + NEWS_FEW) : own;
+    return { usual, pairs: [...Map.groupBy(rows, ({ symbol }) => symbol)].filter(([symbol, list]) => list.length >= NEWS_DAYS && !frozen.has(symbol))
+      .map(([symbol, list]) => ({ symbol, row: sumUp(list), chance: newsChance(sumUp(list), usual) })).filter(({ chance: c }) => c >= NEWS_LEAST).sort((x, y) => y.chance - x.chance) };
+  };
+
+  console.log('\nСліпа перевірка: пару на кожну новину обрано лише за попередніми новинами тієї ж групи.');
+  const all = { before: [], after: [] };
+  for (const event of events) {
+    const { id, phase } = event, rows = rowsOf.get(event) ?? [], trades = [];
+    for (const t of [...new Set(rows.map(row => row.t))].sort((a, b) => a - b)) {
+      const open = rows.filter(row => row.t === t);
+      const best = known(event, t).pairs.find(({ symbol }) => open.some(row => row.symbol === symbol));
+      if (best) trades.push({ chance: best.chance, results: open.find(({ symbol }) => symbol === best.symbol).results });
+    }
+    all[phase].push(...trades);
+    report(id, trades);
+  }
+  for (const [phase, trades] of Object.entries(all)) report(`разом ${phase}`, trades);
+
+  function report(name, trades) {
+    if (!trades.length) return console.log(`  ${name}: угод немає`);
+    const row = sumUp(trades), promised = trades.reduce((sum, { chance: c }) => sum + c, 0) / trades.length;
+    const [early, inTime, late] = [0, 2, 4].map(i => `${row[i]}:${row[i + 1]}`);
+    console.log(`  ${name}: угод ${trades.length}, вчасно ${inTime}, на 5 с раніше ${early}, на 5 с пізніше ${late}; обіцяно ${(100 * promised).toFixed(0)}%, вийшло ${(100 * shareOf(row)).toFixed(0)}%`);
+  }
+
+  const groups = Object.keys(RELEASES).map(id => {
+    const phases = events.filter(event => event.id.startsWith(`${id} `)).map(event => {
+      const { usual, pairs } = known(event);
+      return [event.phase, { usual: Number(usual.toFixed(3)), pairs: Object.fromEntries(pairs.slice(0, NEWS_PAIRS).map(({ symbol, row }) => [symbol, row])) }];
+    }).filter(([, { pairs }]) => Object.keys(pairs).length);
+    return `    ${id}: {\n${phases.map(([phase, data]) => `      ${phase}: ${JSON.stringify(data)},`).join('\n')}\n    },`;
+  });
+  await save('src/knowledge/news.js', `// How real pairs went right before and right after the news of calendar.js, see src/analysis/clock.js. Made by cli/study.js.
+// usual: share of wins of all pairs together; pairs: symbol -> wins and losses of an option for a minute that was opened five seconds early, in time, five seconds late.
+export const NEWS = {\n  until: ${until},\n  groups: {\n${groups.join('\n')}\n  },\n};\n`);
 }
 
 function chance({ all: [wins, losses], fresh: [freshWins, freshLosses] }) { return chanceOf({ wins, losses, freshWins, freshLosses }); }

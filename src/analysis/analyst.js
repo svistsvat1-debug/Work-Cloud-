@@ -1,20 +1,24 @@
 // Looks over the whole market and says which option is the best one right now.
 //
-// Three kinds of candidates, and they are never mixed up. Two have an advantage proven on days they had not seen:
+// Four kinds of candidates, and they are never mixed up. Three have an advantage proven on days they had not seen:
 //  - `return`: an OTC pair is due to jump back to the real price (see sync.js);
-//  - `clock`: a real pair goes the same way at the same minute of most trading days (see clock.js).
-// The third has none:
+//  - `clock`: a real pair goes the same way at the same minute of most trading days (see clock.js);
+//  - `news`: real pairs sink right before scheduled news and come back right after it (see clock.js).
+// The fourth has none:
 //  - `technical`: classic setups on several timeframes. On OTC quotes they win as often as a coin does.
 
-import { breakEvenWinRate } from '../po/market.js';
+import { breakEvenWinRate, isTraded } from '../po/market.js';
+import { PERIODS } from '../quotes/history.js';
 import { ANALYSED, examine } from './technical.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 const SHORTEST_RETURN = 1800; // seconds: shorter options give a return too little time
 const WORTH = 0.01; // a shorter option is taken when it promises almost as much as the best one
 // Payouts of OTC pairs wander between 20% and 92%. A low one reaches a good one within an hour about every second time.
 const PATIENCE = { payout: 85, hope: 0.013 }; // hope: the chance of that within the next minute
+const NEWS_AROUND = 15 * MINUTE; // so near to scheduled news the chart of a real pair tells nothing
 const CANDLES = 1000;
 const CANDLES_AT_ONCE = 450; // for a pair whose candles are not stored yet: more of them would take half a minute
 
@@ -80,28 +84,31 @@ export class Analyst {
   }
 
   /**
-   * The best option at every event of the clock between two moments, in order of time. `at`: when to open it. Until then
+   * The best option at every event of ClockWatch between two moments, in order of time. `at`: when to open it. Until then
    * payouts change, so events that are still far away (`soon` is false) are chosen by their chance alone.
    */
   events(from, to, { soon = true } = {}) {
-    return this.#clock.moments(from, to).flatMap(({ at, minutes, note, pairs }) => {
+    return this.#clock.moments(from, to).flatMap(({ kind, at, minutes, pairs, ...about }) => {
       const options = pairs.map(pair => ({ pair, asset: this.#feed.assets.get(pair.symbol) }))
-        .filter(({ asset }) => asset?.expiries.includes(minutes * 60) && (!soon || asset.active))
-        .map(({ pair, asset }) => ({ kind: 'clock', asset, at, expiry: minutes * 60, side: pair.side, chance: pair.chance, value: expectedValue(pair.chance, asset.payout), view: { ...pair, note } }))
+        .filter(({ asset }) => asset?.expiries.includes(minutes * 60) && isTraded(asset, at, at + minutes * MINUTE) && (!soon || (asset.active && !this.#isFrozen(asset))))
+        .map(({ pair, asset }) => ({ kind, asset, at, expiry: minutes * 60, side: pair.side, chance: pair.chance, value: expectedValue(pair.chance, asset.payout), view: { ...pair, ...about } }))
         .sort((a, b) => (soon ? b.value - a.value : b.chance - a.chance));
       return options.length ? [{ ...options[0], others: options.slice(1).map(({ asset, side, chance }) => ({ asset, side, chance })) }] : [];
     });
   }
 
+  /** Until when the calendar of news is filled in; null without one. */
+  get newsEnd() { return this.#clock.lastNews ? Date.parse(this.#clock.lastNews) : null; }
+
   /**
-   * The next strong moments in order of time: the events of the clock, and for every OTC pair the time when its chance
+   * The next strong moments in order of time: the events of a week, and for every OTC pair the time when its chance
    * reaches `minChance` if it does not return before. The payout of that time nobody knows; `early` tells whether the
    * present one is worth taking, see returns().
    * @returns {{ kind: string, asset: object, at: number, expiry: number, chance: number, side: number, early?: boolean }[]}
    */
   plan({ minChance, hours = 96 }) {
     const now = this.#now(), start = Math.ceil(now / (30 * MINUTE)) * 30 * MINUTE;
-    const found = this.events(now, now + hours * HOUR, { soon: false }).filter(({ chance }) => chance >= minChance);
+    const found = this.events(now, now + 7 * DAY, { soon: false }).filter(({ chance }) => chance >= minChance);
     for (const asset of this.#feed.active()) {
       if (!asset.otc) continue;
       for (let at = start; at < start + hours * HOUR; at += 30 * MINUTE) {
@@ -123,12 +130,19 @@ export class Analyst {
 
   /** Technical candidates among the pairs that are ready, the most convincing first. */
   async technical({ minPayout = 0, limit = Infinity } = {}) {
-    const found = [];
+    const found = [], now = this.#now(), news = this.#clock.moments(now - NEWS_AROUND, now + NEWS_AROUND).some(({ kind }) => kind === 'news');
     for (const asset of this.ready(minPayout)) {
+      if ((news && !asset.otc) || this.#isFrozen(asset)) continue;
       const view = await this.#examine(asset).catch(() => null); // a pair whose candles cannot be had is simply left out
       if (view?.main) found.push(this.#technical(asset, view));
     }
     return found.sort((a, b) => rank(b) - rank(a)).slice(0, limit);
+  }
+
+  /** The broker keeps some pairs on its list although their price has not changed for months. */
+  #isFrozen({ symbol }) {
+    const stored = this.#recorder.storedCandles(symbol, PERIODS.m1, this.#now() - 2 * HOUR);
+    return stored !== null && stored.candles.slice(-60).every(({ h, l }) => h === l);
   }
 
   #technical(asset, view) {
@@ -139,26 +153,27 @@ export class Analyst {
     return { kind: 'technical', asset, expiry, side, chance, value: expectedValue(chance, asset.payout), view };
   }
 
-  /** Everything about one pair: { asset, back, technical }, each part null when there is nothing to say. */
+  /** Everything about one pair: { asset, frozen, back, events, technical, trends }; what there is nothing to say about is null. */
   async pair(asset) {
     await this.#returns.refresh(asset.symbol);
-    const view = await this.#examine(asset);
-    return { asset, back: asset.otc ? this.#bestReturn(asset, this.#now()) : null, events: this.#eventsOf(asset.symbol), technical: view?.main ? this.#technical(asset, view) : null, trends: view?.trends ?? [] };
+    const view = await this.#examine(asset), frozen = asset.active && this.#isFrozen(asset);
+    return { asset, frozen, back: asset.otc ? this.#bestReturn(asset, this.#now()) : null, events: this.#eventsOf(asset.symbol), technical: view?.main && !frozen ? this.#technical(asset, view) : null, trends: view?.trends ?? [] };
   }
 
-  /** The events of the clock in which a pair takes part, each once, the nearest first. */
+  /** The events of a week in which a pair takes part, the nearest first: every minute of the day once, every phase of the news once. */
   #eventsOf(symbol) {
     const now = this.#now(), found = new Map();
-    for (const { at, minutes, pairs } of this.#clock.moments(now, now + 96 * HOUR)) {
-      const pair = pairs.find(one => one.symbol === symbol), time = at % (24 * HOUR);
-      if (pair && !found.has(time)) found.set(time, { ...pair, at, expiry: minutes * 60 });
+    for (const { kind, at, minutes, phase, weekday, pairs } of this.#clock.moments(now, now + 7 * DAY)) {
+      const pair = pairs.find(one => one.symbol === symbol), sort = phase ?? at % DAY;
+      if (pair && !found.has(sort)) found.set(sort, { ...pair, kind, phase, weekday, at, expiry: minutes * 60 });
     }
     return [...found.values()];
   }
 
   #examine(asset) {
+    const now = this.#now(), expiries = asset.expiries.filter(expiry => isTraded(asset, now, now + expiry * 1000));
     return examine(periodS => this.#recorder.candles(asset.symbol, periodS, Math.min(CANDLES, this.#recorder.atHand(asset.symbol, periodS) || CANDLES_AT_ONCE)), {
-      now: this.#now(), expiries: asset.expiries, market: asset.otc ? 'otc' : 'real', memory: this.#memory,
+      now, expiries, market: asset.otc ? 'otc' : 'real', memory: this.#memory,
     });
   }
 }

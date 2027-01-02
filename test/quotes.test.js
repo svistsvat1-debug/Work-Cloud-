@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { PacketDecoder, encodeEvent } from '../src/po/protocol.js';
-import { breakEvenWinRate, payoutFor, toMarketEvent, toServerSeconds, toUtcMs } from '../src/po/market.js';
+import { breakEvenWinRate, isTraded, payoutFor, toMarketEvent, toServerSeconds, toUtcMs } from '../src/po/market.js';
 import { buildCandles, candleStart, mergeCandles } from '../src/quotes/candles.js';
 import { decimalsOf, decodeCandles, decodeTicks, encodeCandles, encodeTicks } from '../src/quotes/codec.js';
 import { TickSeries, findGaps } from '../src/quotes/ticks.js';
@@ -49,6 +49,15 @@ test('виплати: рівень акаунта додає до базової
   assert.equal(payoutFor(91, 'vip'), 92);
   assert.throws(() => payoutFor(85, 'король'));
   assert.equal(breakEvenWinRate(92).toFixed(3), '0.521');
+});
+
+test('години роботи: угода має встигнути відкритись і закритись, поки пара торгується', () => {
+  const opens = Date.UTC(2027, 0, 4, 2, 10), closes = Date.UTC(2027, 0, 4, 20, 45), MINUTE = 60_000;
+  const { assets: [always, closed, open] } = toMarketEvent('updateAssets', [assetRow('EURUSD_otc', 85), assetRow('GBPCAD', 73, { active: false, opensAt: opens }), assetRow('EURUSD', 82, { closesAt: closes })]);
+  assert.deepEqual([always, closed, open].map(({ opensAt, closesAt }) => [opensAt, closesAt]), [[null, null], [opens, null], [null, closes]]);
+  assert.ok(isTraded(always, 0, 1));
+  assert.ok(!isTraded(closed, opens - 39 * MINUTE, opens - 38 * MINUTE) && isTraded(closed, opens, opens + MINUTE));
+  assert.ok(isTraded(open, closes - MINUTE, closes) && !isTraded(open, closes - MINUTE, closes + MINUTE) && isTraded(open, closes + 4 * 60 * MINUTE, closes + 5 * 60 * MINUTE));
 });
 
 for (const symbol of Object.keys(recorded.pairs)) {

@@ -10,7 +10,6 @@ import { Memory } from './analysis/memory.js';
 import { ReturnWatch } from './analysis/returns.js';
 import { WALKS } from './analysis/seed.js';
 import { Teacher } from './analysis/teacher.js';
-import { CLOCK } from './knowledge/clock.js';
 import { MEASURED } from './knowledge/measured.js';
 import { Archive } from './quotes/archive.js';
 import { QuoteFeed } from './quotes/feed.js';
@@ -28,9 +27,9 @@ export class Bot {
    * @param {{ exec: Function }} options.sql storage of a Durable Object, or the same over node:sqlite (cli/sqlite.js)
    * @param {{ TELEGRAM_BOT_TOKEN?: string, TELEGRAM_OWNER_ID?: string, GEMINI_API_KEY?: string }} [options.secrets]
    * @param {Record<string, number[]>} [options.walks] see src/analysis/seed.js
-   * @param {object} [options.clock] see src/knowledge/clock.js
+   * @param {{ clock?: object, news?: object, releases?: object }} [options.timetable] in place of what ClockWatch knows from src/knowledge/
    */
-  constructor({ sql, openSocket, secrets = {}, walks = WALKS, measured = MEASURED, clock = CLOCK, onAssets = () => {}, onTicks, fetch = globalThis.fetch, now = Date.now, log = () => {} }) {
+  constructor({ sql, openSocket, secrets = {}, walks = WALKS, measured = MEASURED, timetable = {}, onAssets = () => {}, onTicks, fetch = globalThis.fetch, now = Date.now, log = () => {} }) {
     const common = { now, log };
     this.archive = new Archive(sql);
     this.feed = new QuoteFeed({ ...common, openSocket, onTicks, onAssets: assets => { this.recorder.savePayouts(assets); onAssets(assets); } });
@@ -38,7 +37,7 @@ export class Bot {
     this.memory = new Memory({ sql, measured });
     this.journal = new Journal({ sql, recorder: this.recorder, now });
     this.returns = new ReturnWatch({ ...common, sql, feed: this.feed, recorder: this.recorder, seed: walks });
-    this.clock = new ClockWatch({ sql, feed: this.feed, clock, now });
+    this.clock = new ClockWatch({ sql, feed: this.feed, now, ...timetable });
     this.analyst = new Analyst({ feed: this.feed, recorder: this.recorder, returns: this.returns, clock: this.clock, memory: this.memory, now });
     this.#teacher = new Teacher({ ...common, feed: this.feed, recorder: this.recorder, memory: this.memory });
     this.#gemini = new Gemini({ ...common, key: secrets.GEMINI_API_KEY?.trim(), fetch });

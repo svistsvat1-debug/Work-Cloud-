@@ -25,7 +25,7 @@ function lateWalk(returnsAt) {
 
 function start({ broker, walks = {}, sql = openStorage(), secrets = {}, telegram = new FakeTelegram() }) {
   const problems = [];
-  const bot = new Bot({ sql, walks, clock: { until: 0, events: [] }, openSocket: broker.openSocket, fetch: telegram.fetch, secrets: { TELEGRAM_BOT_TOKEN: 'token', ...secrets }, log: text => problems.push(text) });
+  const bot = new Bot({ sql, walks, timetable: { clock: { until: 0, events: [] }, news: { until: 0, groups: {} } }, openSocket: broker.openSocket, fetch: telegram.fetch, secrets: { TELEGRAM_BOT_TOKEN: 'token', ...secrets }, log: text => problems.push(text) });
   const cycle = () => during(bot.update().then(() => bot.work()).catch(error => problems.push(error.message)));
   const run = async until => {
     while (nextCycle(Date.now()) < until) {
@@ -79,6 +79,26 @@ test('низька виплата: бот чекає на кращу й каже
   late.broker.setPayout('CHFJPY_otc', 88);
   await run(WEDNESDAY + 12 * MINUTE);
   assert.match(telegram.texts.find(text => text.includes('🟢 <b>CHFJPY')) ?? '', /⬇️ ВНИЗ[^]+Виплата 88%/);
+});
+
+test('сильні сигнали виграють значно рідше, ніж обіцяно: бот попереджає, але не щоразу', async () => {
+  const { bot, telegram, cycle, run } = start({ broker: new FakeBroker({ pairs: PAIRS }) });
+  await cycle();
+  telegram.write('/start');
+  await pass(500);
+  const add = (count, price, kind = 'clock') => { for (let i = 0; i < count; i++) bot.journal.add({ kind, asset: { symbol: 'EURUSD_otc', payout: 90 }, side: 1, expiry: 60, chance: 0.7, price }); };
+  const warnings = () => telegram.texts.filter(text => text.startsWith('⚠️'));
+  add(4, 0.5); // the price is about 1: these win
+  add(7, 1.5); // and these lose
+  add(20, 1.5, 'technical'); // promised nothing
+  await run(WEDNESDAY + 4 * MINUTE);
+  assert.deepEqual(warnings(), [], '11 сигналів ще нічого не доводять');
+  add(1, 1.5);
+  await run(WEDNESDAY + 7 * MINUTE);
+  add(1, 1.5);
+  await run(WEDNESDAY + 10 * MINUTE);
+  assert.equal(warnings().length, 1);
+  assert.match(warnings()[0], /За годинником<\/b>: за 30 днів у плюс 4 з 12, а я обіцяв близько 8\./);
 });
 
 test('бот відповідає лише власнику: тому, хто перший натиснув Start', async () => {
