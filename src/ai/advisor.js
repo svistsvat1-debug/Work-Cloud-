@@ -177,6 +177,11 @@ export function describe({ kind, asset, expiry, side, chance, view }) {
       'скільки разів так і було / ні, якщо відкрити вчасно': [view.wins, view.losses], 'якщо запізнитися на 5 секунд': [view.lateWins, view.lateLosses],
     };
   }
+  if (kind === 'boomerang' || kind === 'recoil' || kind === 'lean') {
+    const jump = kind === 'boomerang' ? { 'завелика свічка M3, у скільки разів більша за звичайну': Math.round(view.size * 10) / 10 }
+      : { 'ривок за хвилин': view.minutes, 'у скільки разів далі, ніж зазвичай': Math.round(view.size * 10) / 10, 'скільки ще пар рухаються так само різко': view.crowd };
+    return { ...common, тип: view.on ? 'справжня пара різко рушила, модель чекає продовження' : 'справжня пара різко рушила, модель чекає відскоку', ...jump };
+  }
   const setup = ({ id, frame, side: direction, wins, losses, freshWins, freshLosses }) => ({
     сетап: SETUP_RULES[id].name, таймфрейм: frame, напрямок: way(direction), 'на цій парі виграв/програв': [wins, losses], 'з них за 2 дні': [freshWins, freshLosses],
   });

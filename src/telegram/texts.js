@@ -56,8 +56,8 @@ export function duration(seconds) {
 const arrow = side => (side > 0 ? '⬆️' : side < 0 ? '⬇️' : '➖');
 const word = side => (side > 0 ? 'ВГОРУ' : 'ВНИЗ');
 /** Kinds of signals with their names in the statistics. */
-export const KINDS = { boomerang: '🪃 Бумеранг', recoil: '⚡️ Відскок', return: '🟢 Повернення OTC', news: '🟢 Біля новин', clock: '🟢 За годинником', technical: '⚪️ Технічні', turbo: '🚀 Турбо' };
-const MARKS = { boomerang: '🪃', recoil: '⚡️', return: '🟢', news: '🟢', clock: '🟢', technical: '⚪️', turbo: '🚀' };
+export const KINDS = { boomerang: '🪃 Бумеранг', recoil: '⚡️ Відскок', return: '🟢 Повернення OTC', news: '🟢 Біля новин', clock: '🟢 За годинником', lean: '🟡 Слабка перевага', technical: '⚪️ Технічні', turbo: '🚀 Турбо' };
+const MARKS = { boomerang: '🪃', recoil: '⚡️', return: '🟢', news: '🟢', clock: '🟢', lean: '🟡', technical: '⚪️', turbo: '🚀' };
 const FLAG_VIDEO = 'https://youtu.be/GuTC0hEv7B8';
 const STRONG = 0.6; // a measured advantage below that is small, and the mark says so
 const markOf = ({ kind, chance }) => (MARKS[kind] === '🟢' && chance < STRONG ? '🟡' : MARKS[kind]);
@@ -69,7 +69,7 @@ const capital = text => text[0].toUpperCase() + text.slice(1);
 
 const isEvent = kind => kind === 'clock' || kind === 'news';
 /** How long after the jump an option on its way back is still worth opening. */
-const GRACES = { boomerang: BOOMERANG_GRACE, recoil: RECOIL_GRACE };
+const GRACES = { boomerang: BOOMERANG_GRACE, recoil: RECOIL_GRACE, lean: 1.5 * RECOIL_GRACE }; // the last one is asked for at any second of the minute
 /** Kinds whose option is worth opening only until a certain second. */
 export const hasDeadline = kind => isEvent(kind) || kind in GRACES;
 /** Until when it may still be opened; an event – provided that the option closes at the exact minute. Measured, see docs/SIGNALS.md. */
@@ -102,10 +102,10 @@ export const sentText = (signal, asset, { zone }) => `☝️ Найкращий 
 /** Everything that stands behind a signal, for whoever presses «Чому». */
 export function whyText(signal, asset, { zone }) {
   const { kind, side, details } = signal;
-  const reason = { boomerang: boomerangReason, recoil: recoilReason, return: returnReason, news: newsReason, clock: clockReason, technical: details.steps ? systemReason : setupsReason, turbo: setupsReason }[kind];
+  const reason = { boomerang: boomerangReason, recoil: recoilReason, lean: leanReason, return: returnReason, news: newsReason, clock: clockReason, technical: details.steps ? systemReason : setupsReason, turbo: setupsReason }[kind];
   return [
     `🔍 <b>${title(asset)} ${arrow(side)}</b>, ${moment(signal.t, zone, signal.closes)}`, '', ...reason(details, asset, side, zone),
-    ...(isEvent(kind) ? ['', ...howToOpen(signal, zone)] : []), '', `💰 Виплата ${signal.payout}%: у нулі від ${percent(breakEven(signal), 1)}, тут ${isProven(kind) ? '' : '≈'}${percent(signal.chance)}${isProven(kind) ? '' : ', лише для демо'}.`,
+    ...(isEvent(kind) ? ['', ...howToOpen(signal, zone)] : []), '', `💰 Виплата ${signal.payout}%: у нулі від ${percent(breakEven(signal), 1)}, тут ${isProven(kind) ? '' : '≈'}${percent(signal.chance)}${isProven(kind) ? '' : kind === 'lean' ? ', запасу майже немає' : ', лише для демо'}.`,
     ...(details.minds?.length ? ['', '<b>AI дивилась на ті самі графіки окремо:</b>', ...details.minds.map(mindLine)] : []), ...(details.opinion ? ['', opinionText(details.opinion)] : []),
   ].join('\n');
 }
@@ -132,6 +132,11 @@ const recoilReason = ({ minutes, size, crowd, others }, asset, side) => [
   `⚡️ За ${minutes} ${plural(minutes, 'хвилину', 'хвилини', 'хвилин')} пара пішла ${side > 0 ? 'вниз' : 'вгору'} у ${number(size, 1)} раза далі, ніж зазвичай.${crowd ? ` Так само різко рухаються ще ${crowd} ${plural(crowd, 'пара', 'пари', 'пар')}.` : ''} Після такого ривка справжня пара часто трохи вертається, тому ставимо проти.`,
   'Не кожен ривок вертається, тому шанс рахує модель. Вона вивчила 5,2 мільйона різких рухів 19 пар за 6 років: дивиться на годину й хвилину, пару, розмір ривка, місце ціни за добу, чи рухаються інші пари і як ця пара поводилась о цій самій хвилині в минулі дні.',
   'Перевірка наосліп, 2024–2026: сигнали від 60% – 1461 угода, у плюс 66,4%; на хвилину пізніше – 65,3%. Останній рік: 65,4%.', ...othersLine(others),
+];
+
+const leanReason = ({ minutes, size, crowd, on }, asset, side) => [
+  `⚡️ За ${minutes} ${plural(minutes, 'хвилину', 'хвилини', 'хвилин')} пара пішла ${side > 0 === on ? 'вгору' : 'вниз'} у ${number(size, 1)} раза далі, ніж зазвичай.${crowd ? ` Так само різко рухаються ще ${crowd} ${plural(crowd, 'пара', 'пари', 'пар')}.` : ''} Модель «Відскоку» бачить невелику перевагу в тому, що ціна ${on ? 'піде далі' : 'трохи вернеться'}.`,
+  'Сильного сигналу зараз немає, а це найкраще з того, що є: справжня пара, де ціна не випадкова. Наосліп на 2024–2026 такі угоди були у плюс у 55%, на хвилину пізніше – у 54%. Після виплати це майже нуль, тому велику ставку сюди не став. Сильні сигнали приходять самі.',
 ];
 
 const WAY = 0.03; // log odds: what the price has done before an event is worth a word when it moves the chance by almost a percent
@@ -245,7 +250,7 @@ const RESULTS = { win: '✅ Плюс', loss: '❌ Мінус', tie: '↩️ По
 
 /** @param {{ chase?: boolean }} options chase: whether the owner doubles lost stakes */
 export function resultText(signal, asset, { chase = false } = {}) {
-  return [`${RESULTS[signal.result]} · ${title(asset)} ${arrow(signal.side)}`, ...(chase && signal.kind in GRACES ? nextStake(signal) : [])].join('\n');
+  return [`${RESULTS[signal.result]} · ${title(asset)} ${arrow(signal.side)}`, ...(chase && signal.details.step !== undefined ? nextStake(signal) : [])].join('\n');
 }
 
 function nextStake({ result, details: { step } }) {
@@ -499,7 +504,7 @@ export const HELLO = `👋 <b>Я – Торговий бот-сигнальщи�
 
 🟢 <b>Сильний</b> – є перевага, виміряна на історії. Приходить сам, у будні.
 🪃 <b>Бумеранг</b> і ⚡️ <b>Відскок</b> – теж сильні: справжня пара різко стрибнула і має трохи вернутись. Тисни одразу.
-🟡 <b>Слабший</b> – та сама перевага, але шанс нижче 60%. Лише за кнопкою.
+🟡 <b>Слабший</b> – справжня пара, де перевага є, але шанс нижче 60%. Лише за кнопкою.
 ⚪️ <b>Технічний</b> – структура, Smart Money, рівні, свічки, індикатори. На OTC це 50 на 50, тому лише для демо.
 
 📈 <b>Сигнал</b> дає найкраще з усього. 🚀 ⚡️ ⏱ 🕰 – окремі режими: від 15 секунд до 4 годин.

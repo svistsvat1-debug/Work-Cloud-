@@ -4,6 +4,7 @@ import { afterEach, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openStorage } from '../cli/sqlite.js';
 import { FEATURES, HISTORY, chanceOf, crowdOf, isBusy, readBars, toBars } from '../src/analysis/recoil.js';
+import { describe } from '../src/ai/advisor.js';
 import { Bot } from '../src/bot.js';
 import { RECOIL } from '../src/knowledge/recoil.js';
 import { nextCycle } from '../src/quotes/recorder.js';
@@ -73,9 +74,9 @@ test('новина вийде до кінця угоди чи одразу пі�
 const wave = (t, height) => height * (Math.min(1, Math.max(0, (t - JUMP) / MINUTE + 1)) - 0.5 * Math.min(1, Math.max(0, (t - JUMP) / (5 * MINUTE))));
 const SURE = { pairs: { GBPCHF: 5, USDJPY: 3 }, trees: [[FEATURES.indexOf('z3'), 4, -1, 0.6]] }; // 65% for a jump of more than four usual moves
 
-function start(broker, releases = {}) {
+function start(broker, releases = {}, recoil = SURE) {
   const telegram = new FakeTelegram(), timetable = { habits: { trees: [], pairs: {} }, clock: { until: 0, events: [] }, news: { until: 0, groups: {} }, releases };
-  const bot = new Bot({ sql: openStorage(), walks: {}, timetable, recoil: SURE, openSocket: broker.openSocket, fetch: telegram.fetch, secrets: { TELEGRAM_BOT_TOKEN: 'token' } });
+  const bot = new Bot({ sql: openStorage(), walks: {}, timetable, recoil, openSocket: broker.openSocket, fetch: telegram.fetch, secrets: { TELEGRAM_BOT_TOKEN: 'token' } });
   const cycle = () => during(bot.update().then(() => bot.work()));
   const run = async until => {
     while (nextCycle(Date.now()) < until) {
@@ -118,4 +119,56 @@ test('Відскоку немає, якщо поруч новина', async () =
   telegram.write('/start');
   await run(JUMP + 4 * MINUTE);
   assert.ok(!telegram.texts.some(isRecoil));
+});
+
+/** What a button brings about fifteen seconds after the jump, when the model is only a little surer than a coin. */
+async function ask(leaf, press) {
+  const broker = new FakeBroker({ pairs: { GBPCHF: 83, USDJPY: 82, EURUSD: 60, EURUSD_otc: 92 } });
+  broker.shift = (t, symbol) => (symbol === 'EURUSD_otc' ? 0 : wave(t, 0.03));
+  const { bot, telegram, cycle, run } = start(broker, {}, { pairs: { GBPCHF: 5, USDJPY: 3, EURUSD: 5 }, trees: [[FEATURES.indexOf('z3'), 4, -1, leaf]] });
+  await cycle();
+  telegram.write('/start');
+  await run(JUMP + 5000);
+  await press(telegram, bot);
+  return { bot, telegram };
+}
+
+test('слабка перевага: сама не приходить, а за кнопкою – справжня пара замість технічного сигналу', async () => {
+  const { bot } = await ask(0.2, async (telegram, { journal }) => { // 55%
+    assert.ok(!telegram.texts.some(text => /⬆️|⬇️/.test(text)), 'сам не прийшов');
+    telegram.write('📈 Сигнал');
+    await pass(3000);
+    assert.match(telegram.last.text, /^🟡 <b>GBPCHF<\/b> · 55%\n⬇️ <b>ВНИЗ<\/b>\n⏱ <b>5 хвилин<\/b>\n⏰ Відкрий зараз, до <b>15:26:30<\/b>$/);
+    telegram.press('🔍 Чому');
+    await pass(500);
+    assert.match(telegram.last.text, /пара пішла вгору у \d+,\d раза далі[^]+ціна трохи вернеться[^]+Виплата 83%[^]+запасу майже немає/);
+    telegram.press('🔁 Інший сигнал');
+    await pass(3000);
+    assert.match(telegram.last.text, /^🟡 <b>USDJPY<\/b>/, 'друга – інша пара');
+    telegram.press('🔁 Інший сигнал');
+    await pass(20_000);
+    assert.doesNotMatch(telegram.last.text, /^🟡/, 'EURUSD платить менше, ніж хоче власник');
+    assert.deepEqual(journal.strong(0), { wins: 0, losses: 0, profit: 0 });
+  });
+  assert.ok(bot.journal.last(3).every(({ kind }) => kind !== 'recoil'));
+});
+
+test('слабка перевага в інший бік: модель чекає, що ривок піде далі', async () => {
+  await ask(-0.3, async telegram => {
+    telegram.write('📈 Сигнал');
+    await pass(3000);
+    assert.match(telegram.last.text, /^🟡 <b>GBPCHF<\/b> · 57%\n⬆️ <b>ВГОРУ<\/b>/);
+    telegram.press('🔍 Чому');
+    await pass(500);
+    assert.match(telegram.last.text, /пара пішла вгору у[^]+ціна піде далі/);
+  });
+});
+
+test('AI розуміє кожен вид сигналу про ривок', () => {
+  const asset = { name: 'GBP/CHF', otc: false, payout: 83 }, common = { asset, expiry: 300, side: -1, chance: 0.6 };
+  const views = { boomerang: { rule: 'hour', size: 3.21, row: 1 }, recoil: { minutes: 3, size: 4.44, crowd: 2 }, lean: { minutes: 5, size: 3, crowd: 0, on: true } };
+  const told = Object.entries(views).map(([kind, view]) => describe({ ...common, kind, view }));
+  assert.ok(told.every(({ тип }) => /різко рушила/.test(тип)));
+  assert.equal(told[1]['у скільки разів далі, ніж зазвичай'], 4.4);
+  assert.match(told[2].тип, /продовження/);
 });

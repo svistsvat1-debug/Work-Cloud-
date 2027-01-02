@@ -50,7 +50,9 @@ const PREPARED = 120; // charts a minute that are looked at before anybody asks
 const LIGHT = 0.1; // a chart without setups takes so much of the work of one with them
 
 /** Signals with a measured advantage; the others are for practice. */
-export const isProven = kind => kind !== 'technical' && kind !== 'turbo';
+export const isProven = kind => !['lean', 'technical', 'turbo'].includes(kind);
+/** From this chance a jump is a better answer to whoever asks than a technical signal, which wins every second time. */
+export const LEAN = 0.53;
 
 /** What a stake of 1 brings on average. */
 /** How often the pair with the clearest structure went the way of the plan: 51% of 37 747 on real pairs in six years, half on OTC. */
@@ -178,8 +180,28 @@ export class Analyst {
    * others in `others`. null when there is none, or when scheduled news is too close.
    */
   async recoil() {
+    const options = (await this.#jumps()).map(({ back, chance: measured, ...jump }) => {
+      const chance = this.#experience.chance('recoil', measured);
+      return { ...jump, kind: 'recoil', side: back, chance, value: expectedValue(chance, jump.asset.payout), view: { ...jump.view, chance } };
+    }).sort((a, b) => b.value - a.value);
+    return options.length ? { ...options[0], others: options.slice(1).filter(({ value }) => value > 0).map(({ asset, side, chance }) => ({ asset, side, chance })) } : null;
+  }
+
+  /**
+   * For whoever asks when nothing strong is due: the same jumps of this minute, the best first, whichever way the model
+   * leans, so a jump that it expects to go on counts too. They win 55% and hardly pay; still better than a coin.
+   */
+  async leans({ minPayout }) {
+    return (await this.#jumps()).filter(({ asset }) => asset.payout >= minPayout).map(({ back, chance: returns, ...jump }) => {
+      const on = returns < 0.5, chance = on ? 1 - returns : returns;
+      return { ...jump, kind: 'lean', side: on ? -back : back, chance, value: expectedValue(chance, jump.asset.payout), view: { ...jump.view, chance, on } };
+    }).filter(({ chance }) => chance >= LEAN).sort((a, b) => b.value - a.value);
+  }
+
+  /** All real pairs that have jumped in the minute that has just closed: `back` – the side of the way back, `chance` – how likely it is. */
+  async #jumps() {
     const now = this.#now(), opens = Math.floor(now / MINUTE), last = recoil.HISTORY - 1, ends = now + recoil.EXPIRY * 1000;
-    if (recoil.isBusy(opens, this.#news().map(release => release / MINUTE))) return null;
+    if (recoil.isBusy(opens, this.#news().map(release => release / MINUTE))) return [];
     const pairs = Object.keys(this.#model.pairs), seen = [];
     for (const asset of this.#feed.active()) {
       if (asset.otc || !pairs.includes(asset.symbol) || !asset.expiries.includes(recoil.EXPIRY) || !isTraded(asset, now, ends) || this.#recorder.atHand(asset.symbol, PERIODS.m1) < recoil.HISTORY) continue;
@@ -187,13 +209,11 @@ export class Analyst {
       if (candles) seen.push({ asset, bars: recoil.toBars(candles.closed, this.#model.pairs[asset.symbol], opens - 1) });
     }
     const crowd = new Uint8Array(recoil.HISTORY).fill(seen.reduce((sum, { bars }) => sum + recoil.crowdOf(bars)[last], 0)); // only its last minute is asked for
-    const options = seen.flatMap(({ asset, bars }) => {
+    return seen.flatMap(({ asset, bars }) => {
       const { side, jump, row } = recoil.readBars(bars, pairs.indexOf(asset.symbol), crowd, this.#clock.habits.past(asset.symbol));
       if (!jump[last]) return [];
-      const chance = this.#experience.chance('recoil', recoil.chanceOf(row(last), this.#model));
-      return [{ kind: 'recoil', asset, expiry: recoil.EXPIRY, side: -side[last], chance, value: expectedValue(chance, asset.payout), view: { at: opens * MINUTE, chance, ...recoil.jumpOf(row(last)), crowd: crowd[last] - 1 } }];
-    }).sort((a, b) => b.value - a.value);
-    return options.length ? { ...options[0], others: options.slice(1).filter(({ value }) => value > 0).map(({ asset, side, chance }) => ({ asset, side, chance })) } : null;
+      return [{ asset, expiry: recoil.EXPIRY, back: -side[last], chance: recoil.chanceOf(row(last), this.#model), view: { at: opens * MINUTE, ...recoil.jumpOf(row(last)), crowd: crowd[last] - 1 } }];
+    });
   }
 
   /** Until when the calendar of news is filled in; null without one. */

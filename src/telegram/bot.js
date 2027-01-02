@@ -51,7 +51,7 @@ const DESCRIPTIONS = [
   ['plan', 'Найближчі сильні моменти'], ['stats', 'Чесна статистика сигналів'], ['pairs', 'Пари й виплати'], ['rules', 'База знань'], ['settings', 'Налаштування'],
 ];
 const VERSION = 6; // of the keyboard, the commands and say.UPDATE: when it grows, the owner gets the new ones
-const CHARTS = { return: PERIODS.h1, boomerang: PERIODS.m3, recoil: PERIODS.m1, clock: PERIODS.m1, news: PERIODS.m1 }; // the other signals are shown on the chart where they were found
+const CHARTS = { return: PERIODS.h1, boomerang: PERIODS.m3, recoil: PERIODS.m1, lean: PERIODS.m1, clock: PERIODS.m1, news: PERIODS.m1 }; // the other signals are shown on the chart where they were found
 const ABOVE = { [PERIODS.m1]: PERIODS.m5, [PERIODS.m5]: PERIODS.m15, [PERIODS.m15]: PERIODS.h1 }; // a technical one on the chart above the one its time is counted by: there the structure is seen
 const AFTERWARDS = 15; // candles after the end of an option on its picture
 /** Buttons under a signal; whoever has asked for it can ask for another one. */
@@ -381,7 +381,7 @@ export class SignalBot {
       if (message) await this.#telegram.edit(chat, message, search); else message = await this.#telegram.send(chat, search);
       const sent = mode === 'signal' && this.#openUrgent();
       if (sent && !say.isOver(sent, this.#now())) return await this.#telegram.edit(chat, message, say.sentText(sent, this.#asset(sent), this.#settings));
-      candidate = await this.#findStrong(mode) ?? (early ? null : await this.#findSetup(mode));
+      candidate = await this.#findStrong(mode) ?? await this.#findLean(mode) ?? (early ? null : await this.#findSetup(mode));
       if (!candidate) {
         if (early) { this.#waiting = { chat, mode, message }; return; }
         return await this.#telegram.edit(chat, message, 'Зараз жодна пара з потрібною виплатою не показує сетапу на такий час. Спробуй за кілька хвилин.', [[['🔁 Ще раз', mode], ['📅 Розклад', 'plan']]]);
@@ -437,6 +437,15 @@ export class SignalBot {
     return null;
   }
 
+  /** A real pair that has just jumped, when the model leans to one side at least a little. Another one for whoever asks again. */
+  async #findLean(mode) {
+    const now = this.#now(), { from, to, again } = MODES[mode], open = new Set(this.#journal.open().map(({ symbol }) => symbol));
+    const all = await this.#analyst.leans({ minPayout: this.#settings.minPayout }).catch(error => { this.#log(`lean: ${error.message}`); return []; });
+    const best = all.find(({ asset, expiry }) => expiry >= from && expiry <= to && !open.has(asset.symbol) && !(this.#given.get(asset.symbol) > now));
+    if (best) this.#given.set(best.asset.symbol, now + again * MINUTE);
+    return best ?? null;
+  }
+
   /** The pair with the clearest picture. There always is one: when no pair pays as much as the owner wants, the others are looked at. */
   async #findSetup(mode) {
     const now = this.#now(), { from, to, again } = MODES[mode];
@@ -471,7 +480,7 @@ export class SignalBot {
     const urgent = () => ({ ...view, others, step: this.#journal.rows(URGENT).step });
     const details = {
       return: () => ({ chance: view.chance, last: view.last, until: view.until, back: view.back, target: view.target, real: view.real, price: view.price, early: candidate.early }),
-      boomerang: urgent, recoil: urgent,
+      boomerang: urgent, recoil: urgent, lean: () => view,
       technical: () => ({ ...say.planOf(candidate), minds: candidate.minds }),
     }[kind]?.() ?? { trends: view.trends, agree: view.agree, against: view.against };
     return this.#journal.add({ ...candidate, at: this.#now() + RESERVE, details: { ...details, ...extra } });

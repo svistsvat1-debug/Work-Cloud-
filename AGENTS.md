@@ -76,6 +76,7 @@ bot.analyst.returns();                                       // кандидат
 bot.analyst.events(from, to);                                // найкраща пара кожної події: за годинником і біля новин
 await bot.analyst.boomerang();                               // «Бумеранг» цієї хвилини або null
 await bot.analyst.recoil();                                  // «Відскок» цієї хвилини або null
+await bot.analyst.leans({ minPayout: 70 });                   // слабші за «Відскок», найкраща перша; лише для того, хто просить
 await bot.analyst.technical({ minPayout: 70, from: 60, to: 300 }); // технічні сетапи просто зараз, угоди на 1–5 хвилин
 await bot.analyst.turbo({ minPayout: 70 });                  // те саме на 5-секундних свічках, угоди на 15 і 30 секунд
 ```
