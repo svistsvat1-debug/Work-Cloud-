@@ -177,6 +177,15 @@ export function planText(plan, { zone, now, minChance, progress }) {
 
 export const calendarText = end => `📰 Мій календар новин закінчується ${date(end, 'UTC')}. Попроси ШІ дописати дні на наступний рік, інакше сигналів біля новин не буде.`;
 
+/** The free plan is renewed at midnight UTC, so a bot that comes back right then has most likely used it up. */
+export function absenceText(from, now, zone) {
+  const DAY = 86_400_000, newDay = Math.floor(now / DAY) * DAY;
+  const reason = from < newDay && now - newDay < 15 * 60_000
+    ? `Найімовірніше, скінчився безплатний денний ліміт Cloudflare. Він спільний для всіх твоїх програм там і оновлюється щодня о ${clock(newDay, zone)}.`
+    : 'Причину може бути видно в Cloudflare: trading-signal-bot → Logs.';
+  return `⏸ Мене було вимкнено: ${moment(from, zone, now)} – ${clock(now, zone)}. Сигналів за цей час не було. ${reason}`;
+}
+
 /** @param {object} stats Journal.stats() of the kind */
 export const brokenPromiseText = (kind, { wins, losses, expected }) => `⚠️ <b>${KINDS[kind]}</b>: за 30 днів у плюс ${wins} ${among(wins + losses)}, а я обіцяв близько ${Math.round(expected * (wins + losses))}. Випадково так майже не буває: перевага могла зникнути. Поки що бери такі сигнали лише на демо.`;
 

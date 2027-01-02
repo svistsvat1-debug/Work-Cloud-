@@ -59,9 +59,9 @@ test('хвилинний ліміт – модель відпочиває рів
 
 test('неправильний ключ: зрозуміла причина і жодного зайвого запиту', async () => {
   const { asked, gemini } = google(() => ({ error: { code: 400, message: 'API key not valid', details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'API_KEY_INVALID' }] } }));
-  await assert.rejects(during(gemini.ask(question)), /GEMINI_API_KEY/);
+  await assert.rejects(during(gemini.ask(question)), /не приймає ключ/);
   assert.equal(asked.length, 1);
-  assert.match(gemini.problem, /GEMINI_API_KEY/);
+  assert.match(gemini.problem, /не приймає ключ/);
 });
 
 test('модель, яка не знає нових параметрів, отримує простіший запит', async () => {

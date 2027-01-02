@@ -76,8 +76,8 @@ export class Bot {
   /** What the page shows about the parts that need a key: null when all is well, otherwise what is wrong. */
   problems() {
     return {
-      telegram: this.#talk ? this.#telegram.problem : 'немає секрету TELEGRAM_BOT_TOKEN',
-      gemini: this.#gemini.on ? this.#gemini.problem : 'немає секрету GEMINI_API_KEY',
+      telegram: this.#talk ? this.#telegram.problem : 'ще немає токена',
+      gemini: this.#gemini.on ? this.#gemini.problem : 'ще немає ключа',
     };
   }
 

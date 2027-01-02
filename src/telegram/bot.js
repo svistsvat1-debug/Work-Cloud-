@@ -17,7 +17,7 @@ const EVENTS = ['clock', 'news']; // kinds of signals whose minute is known in a
 const AHEAD = [2 * MINUTE, 5.5 * MINUTE]; // they are announced that long before it: time to open the terminal
 const SOON = 20 * MINUTE; // an event so near is a better answer than a technical signal
 const SHORTLIST = 6; // technical candidates that Gemini chooses from
-const SILENT_AFTER = 15 * MINUTE; // quotes may be missing that long before the owner is told
+const SILENT_AFTER = 15 * MINUTE; // quotes, or the whole bot, may be missing that long before the owner is told
 const AT_ONCE = 5; // automatic signals in one minute
 const BAD_LUCK = { signals: 12, deviations: 2.5 }; // so many closed signals, so far below the promise: that is no accident any more
 const CALENDAR_SHORT = 30 * DAY; // the calendar of news must be longer, otherwise the owner is reminded every morning
@@ -70,6 +70,7 @@ export class SignalBot {
     await this.#quotesAreBack();
     const settled = await this.#journal.settle();
     if (!this.#owner) return;
+    await this.#admitAbsence();
     for (const signal of settled) await this.#tellResult(signal);
     for (const kind of new Set(settled.map(signal => signal.kind))) if (kind !== 'technical') await this.#checkPromise(kind);
     await this.#tellReturns();
@@ -90,6 +91,7 @@ export class SignalBot {
 
   /** Called instead of minute() when the quotes could not be had. */
   async trouble(reason) {
+    this.#memory.remember('alive', this.#now());
     this.#brokenSince ??= this.#now();
     if (!this.#owner || this.#alarmed || this.#now() - this.#brokenSince < SILENT_AFTER) return;
     this.#alarmed = true;
@@ -101,6 +103,13 @@ export class SignalBot {
     if (!this.#alarmed) return;
     this.#alarmed = false;
     await this.#tell('✅ Котировки знову є, працюю далі.');
+  }
+
+  /** Somebody, most likely the free plan of Cloudflare, can switch the whole bot off: there were no signals, and the owner should know why. */
+  async #admitAbsence() {
+    const now = this.#now(), last = this.#memory.recall('alive') ?? now;
+    this.#memory.remember('alive', now);
+    if (now - last > SILENT_AFTER) await this.#tell(say.absenceText(last, now, this.#settings.zone), { silent: this.#isQuiet() });
   }
 
   // What comes by itself

@@ -140,7 +140,7 @@ export class Gemini {
 function refusal({ code, message, status, details = [] }) {
   const of = type => details.find(detail => detail['@type']?.endsWith(type));
   const badKey = of('ErrorInfo')?.reason === 'API_KEY_INVALID' || code === 401 || code === 403;
-  const error = new Error(badKey ? 'Google не приймає ключ: перевір секрет GEMINI_API_KEY'
+  const error = new Error(badKey ? 'Google не приймає ключ, потрібен новий'
     : /location is not supported/i.test(message) ? 'Gemini недоступний з країни, де працює сервер бота' : message);
   const violations = of('QuotaFailure')?.violations ?? [];
   return Object.assign(error, {

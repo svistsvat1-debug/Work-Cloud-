@@ -240,6 +240,25 @@ test('Telegram не приймає картинку: сигнал усе одн�
   assert.ok(problems.some(problem => problem.includes('IMAGE_PROCESS_FAILED')));
 });
 
+test('бота вимикали: власник дізнається, коли саме, а після короткого перезапуску тиша', async () => {
+  const { broker } = lateWalk(Infinity), sql = openStorage(), telegram = new FakeTelegram();
+  const first = start({ broker, sql, telegram });
+  await first.cycle();
+  telegram.write('/start');
+  await first.run(Date.now() + 3 * MINUTE);
+  first.bot.stop();
+  const before = telegram.texts.length;
+  await pass(4 * MINUTE, 30_000);
+  const second = start({ broker, sql, telegram });
+  await second.cycle();
+  assert.equal(telegram.texts.length, before);
+  second.bot.stop();
+  await pass(Date.UTC(2027, 0, 7, 0, 3) - Date.now(), 10 * MINUTE);
+  await start({ broker, sql, telegram }).cycle();
+  const text = telegram.texts.find(said => said.includes('вимкнено'));
+  assert.match(text, /^⏸ Мене було вимкнено: ср, 06\.01, 14:0\d – 02:03\. Сигналів .*безплатний денний ліміт Cloudflare.* о 02:00\.$/);
+});
+
 test('немає котировок: власник дізнається про це раз, а потім – що все гаразд', async () => {
   const broker = new FakeBroker({ pairs: PAIRS });
   const { telegram, cycle, run } = start({ broker });
@@ -262,7 +281,7 @@ test('неправильний токен: бот працює далі й по�
   telegram.refuse = () => ({ error_code: 401, description: 'Unauthorized' });
   const { bot, cycle } = start({ broker: new FakeBroker({ pairs: PAIRS }), telegram });
   await cycle();
-  assert.match(bot.problems().telegram, /TELEGRAM_BOT_TOKEN/);
-  assert.match(bot.problems().gemini, /GEMINI_API_KEY/);
+  assert.match(bot.problems().telegram, /токен більше не діє/);
+  assert.match(bot.problems().gemini, /ще немає ключа/);
   assert.equal(bot.feed.active().length, 3);
 });

@@ -125,7 +125,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const clean = (text, token) => String(text).replaceAll(token, '…');
 
 function explain(error) {
-  if (error.code === 401 || error.code === 404) return 'Telegram не приймає токен: перевір секрет TELEGRAM_BOT_TOKEN';
+  if (error.code === 401 || error.code === 404) return 'токен більше не діє, потрібен новий з @BotFather';
   if (error.code === 409) return 'Токен Telegram використовує ще одна програма';
   return error.message;
 }
