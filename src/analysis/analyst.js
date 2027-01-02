@@ -13,6 +13,7 @@
 import { breakEvenWinRate, isTraded } from '../po/market.js';
 import { PERIODS } from '../quotes/history.js';
 import * as boomerang from './boomerang.js';
+import * as clock from './clock.js';
 import * as recoil from './recoil.js';
 import { toSeries } from './series.js';
 import { Chart, strongestLevels } from './chart.js';
@@ -122,18 +123,27 @@ export class Analyst {
   /**
    * The best option at every event of ClockWatch between two moments, in order of time. `at`: when to open it. Until then
    * payouts change, so events that are still far away (`soon` is false) are chosen by their chance alone.
+   * `wayOf`: (symbol, side) => what the price has done to the chance of an event by now, see nextEvents().
    */
-  events(from, to, { soon = true } = {}) {
+  events(from, to, { soon = true, wayOf = () => 0 } = {}) {
     return this.#clock.moments(from, to).flatMap(({ kind, at, minutes, pairs, ...about }) => {
       const options = pairs.map(pair => ({ pair, asset: this.#feed.assets.get(pair.symbol) }))
         .filter(({ asset }) => asset?.expiries.includes(minutes * 60) && isTraded(asset, at, at + minutes * MINUTE) && (!soon || (asset.active && !this.#isFrozen(asset))))
         .map(({ pair, asset }) => {
-          const chance = this.#experience.chance(kind, pair.chance);
-          return { kind, asset, at, expiry: minutes * 60, side: pair.side, chance, value: expectedValue(chance, asset.payout), view: { ...pair, ...about } };
+          const way = clock.hasWay({ kind, ...about }) ? wayOf(pair.symbol, pair.side) : 0, chance = this.#experience.chance(kind, clock.afterWay(pair.chance, way));
+          return { kind, asset, at, expiry: minutes * 60, side: pair.side, chance, value: expectedValue(chance, asset.payout), view: { ...pair, ...about, way } };
         })
         .sort((a, b) => (soon ? b.value - a.value : b.chance - a.chance));
       return options.length ? [{ ...options[0], others: options.slice(1).map(({ asset, side, chance }) => ({ asset, side, chance })) }] : [];
     });
+  }
+
+  /** The same for events a few minutes ahead, whose chance already depends on the way of every pair. */
+  async nextEvents(from, to) {
+    const symbols = this.#clock.moments(from, to).filter(clock.hasWay).flatMap(({ pairs }) => pairs.map(({ symbol }) => symbol)).filter(symbol => this.#feed.assets.get(symbol)?.active);
+    const candles = new Map(await Promise.all([...new Set(symbols)].map(async symbol =>
+      [symbol, await this.#recorder.candles(symbol, PERIODS.m1, clock.WAY_CANDLES).then(({ closed }) => closed, () => [])]))); // without candles the chance stays as it is
+    return this.events(from, to, { wayOf: (symbol, side) => clock.wayOf(candles.get(symbol) ?? [], side) });
   }
 
   /**

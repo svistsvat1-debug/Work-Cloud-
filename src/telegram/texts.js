@@ -134,15 +134,17 @@ const recoilReason = ({ minutes, size, crowd, others }, asset, side) => [
   'Перевірка наосліп, 2024–2026: сигнали від 60% – 1397 угод, у плюс 63,3%; на хвилину пізніше – 63,5%. Останній рік слабший: 61,1%.', ...othersLine(others),
 ];
 
-const clockReason = ({ on, wins, losses, freshWins, freshLosses, note, others }, asset, side) => [
+const WAY = 0.03; // log odds: what the price has done before an event is worth a word when it moves the chance by almost a percent
+const clockReason = ({ on, wins, losses, freshWins, freshLosses, note, others, way = 0 }, asset, side) => [
   `${capital(often(on))} о цій порі пара найчастіше йде ${side > 0 ? 'вгору' : 'вниз'}: так було ${wins} ${among(wins + losses)} разів, за останні 60 – ${freshWins} ${among(freshWins + freshLosses)}.${note ? ` ${note}` : ''}`,
-  ...othersLine(others),
+  ...wayLine(way), ...othersLine(others),
 ];
+const wayLine = way => (Math.abs(way) < WAY ? [] : [way > 0 ? 'Перед цим ціна йшла в інший бік, і так воно збувається частіше.' : 'Ціна вже трохи пройшла в цей бік заздалегідь, тому шанс я знизив.']);
 
-const newsReason = ({ phase, release, news, wins, losses, lateWins, lateLosses, others }, asset, side, zone) => [
+const newsReason = ({ phase, release, news, wins, losses, lateWins, lateLosses, others, way = 0 }, asset, side, zone) => [
   `📰 О ${clock(release, zone)} вийде: ${news.join('; ')}.`,
   `${phase === 'before' ? 'В останню хвилину перед такими новинами банки відступають, і ціна просідає' : 'Щойно новина вийшла, банки повертаються, і ціна піднімається назад'}: так було ${wins} ${among(wins + losses)} разів, а якщо запізнитися на 5 секунд – ${lateWins} ${among(lateWins + lateLosses)}.`,
-  ...othersLine(others),
+  ...wayLine(way), ...othersLine(others),
 ];
 
 const othersLine = others => (others.length ? [`Якщо виплата тут впала, так само ходять: ${others.slice(0, 3).map(({ name, side }) => `${escape(name)} ${arrow(side)}`).join(', ')}. Бери лише одну: вони рухаються разом.`] : []);
@@ -305,7 +307,7 @@ export function planText(plan, { zone, now, minChance, progress }) {
   }
   if (!plan.length) parts.push('Найближчими днями таких немає. Можна знизити поріг у налаштуваннях.');
   if (JUMPS_A_WEEK[minChance]) parts.push(`🪃 <b>Бумеранг</b> і ⚡️ <b>Відскок</b> розкладу не мають: ≈${JUMPS_A_WEEK[minChance]} на тиждень, у будні, найчастіше біля цілої години.`);
-  parts.push('Сигнал прийде сам, коли настане час.');
+  parts.push(`Сигнал прийде сам, коли настане час.${events.size ? ' Якщо перед подією ціна вже втекла в той самий бік, я її пропущу.' : ''}`);
   return parts.join('\n\n');
 }
 

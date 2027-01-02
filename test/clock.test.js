@@ -4,7 +4,7 @@ import { afterEach, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openStorage } from '../cli/sqlite.js';
 import { describe } from '../src/ai/advisor.js';
-import { chanceOf, newsChance, newsEvents, timesOf } from '../src/analysis/clock.js';
+import { WAY_CANDLES, afterWay, chanceOf, newsChance, newsEvents, timesOf, wayOf } from '../src/analysis/clock.js';
 import { Bot } from '../src/bot.js';
 import { RELEASES } from '../src/knowledge/calendar.js';
 import { NEWS } from '../src/knowledge/news.js';
@@ -95,6 +95,21 @@ function start(broker, timetable) {
   return { bot, telegram, cycle, run, problems };
 }
 const isSignal = text => text.includes('⏰ Відкрий о'); // the greeting has a green mark too
+
+test('шлях ціни перед подією: вже пройшла в її бік – шанс нижчий, ішла проти – вищий, дзеркально для обох боків', () => {
+  const minutes = (moves, step = 0.01) => { // the price swings by a step up and down, then goes its way
+    let c = 100;
+    return Array.from({ length: WAY_CANDLES }, (_, i) => { c += i % 2 ? step : -step; const k = i - (WAY_CANDLES - moves.length); if (k >= 0) c += moves[k]; return { t: i * MINUTE, c, o: c }; });
+  };
+  const up = wayOf(minutes([0.05, 0.05, 0.05]), 1), down = wayOf(minutes([-0.05, -0.05, -0.05]), 1);
+  assert.ok(up < -0.02 && up > -0.24, `${up}`);
+  assert.ok(down > 0.02 && Math.abs(up + down) < 0.01, `${down}`);
+  assert.equal(wayOf(minutes([0.05, 0.05, 0.05]), -1), -up);
+  assert.ok(Math.abs(wayOf(minutes(Array(WAY_CANDLES).fill(1), 0), 1)) <= 4 * (0.019 + 0.017 + 0.023) + 1e-9, 'найбільша поправка обмежена');
+  for (const still of [[], minutes([], 0)]) assert.equal(wayOf(still, 1), 0, 'без свічок чи без руху шанс не змінюється');
+  assert.equal(afterWay(0.7, 0).toFixed(6), '0.700000');
+  assert.ok(afterWay(0.6, up) < 0.6 && afterWay(0.6, up) > 0.54);
+});
 
 test('про подію бот попереджає за п’ять хвилин, з найкращою парою, а потім каже результат', async () => {
   const broker = new FakeBroker({ pairs: { USDCHF: 60, CHFJPY: 85, EURUSD_otc: 90 } });

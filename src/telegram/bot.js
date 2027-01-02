@@ -192,7 +192,7 @@ export class SignalBot {
   /** Events are announced a few minutes early, with the exact time to open the option. */
   async #tellEvents() {
     const told = [];
-    for (const event of this.#nextEvents(...AHEAD)) {
+    for (const event of await this.#nextEvents(...AHEAD)) {
       const signal = this.#writeDown(event);
       const message = await this.#tell(say.signalText(signal, event.asset, { ...this.#settings, now: this.#now() }), { silent: this.#isQuiet(), buttons: buttonsOf(signal) });
       this.#journal.note(signal.id, { message });
@@ -214,11 +214,11 @@ export class SignalBot {
   }
 
   /** Events that are worth a stake at the payouts of this minute and have not been announced yet, the nearest first. */
-  #nextEvents(from, to, minChance = this.#settings.minChance) {
+  async #nextEvents(from, to, minChance = this.#settings.minChance) {
     const now = this.#now();
     const announced = new Set(this.#journal.open().filter(({ kind }) => EVENTS.includes(kind)).map(({ t }) => t));
     const begins = ({ at, view }) => (view.release ? view.release - MINUTE : at); // both options of one release are announced together
-    return this.#analyst.events(now + from, now + to + MINUTE).filter(event => begins(event) < now + to && event.chance >= minChance && event.value >= WORTH && !announced.has(event.at));
+    return (await this.#analyst.nextEvents(now + from, now + to + MINUTE)).filter(event => begins(event) < now + to && event.chance >= minChance && event.value >= WORTH && !announced.has(event.at));
   }
 
   /** The signal is already there; what AI thinks of it is kept for whoever presses «Чому». */
@@ -422,7 +422,7 @@ export class SignalBot {
     const { from, to } = MODES[mode], fits = ({ expiry }) => mode === 'signal' || (expiry >= from && expiry <= to);
     const urgent = await this.#freshUrgent();
     if (urgent && fits(urgent)) return urgent;
-    const [event] = this.#nextEvents(MINUTE, SOON, 0).filter(fits).sort((a, b) => b.value - a.value);
+    const [event] = (await this.#nextEvents(MINUTE, SOON, 0)).filter(fits).sort((a, b) => b.value - a.value);
     return event ?? this.#findReturn(fits);
   }
 
