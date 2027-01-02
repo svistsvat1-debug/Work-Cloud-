@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>Ключі бота</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="keys">
+  <h1>Ключі для «Торгового бота-сигнальщика»</h1>
+  <form>
+    <section>
+      <label for="telegram">Токен Telegram</label>
+      <input id="telegram" name="TELEGRAM_BOT_TOKEN" placeholder="123456789:AAE…" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <p class="note">Де взяти: <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a> → надішли <code>/newbot</code> → дай ім'я та адресу. У відповідь прийде токен.</p>
+      <p class="answer" role="status" hidden></p>
+    </section>
+    <section>
+      <label for="gemini">Ключ Gemini</label>
+      <input id="gemini" name="GEMINI_API_KEY" placeholder="AIza…" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <p class="note">Де взяти: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> → <b>Create API key</b>. Можна додати й пізніше.</p>
+      <p class="answer" role="status" hidden></p>
+    </section>
+    <button>Зберегти</button>
+    <p id="result" class="answer" role="status" hidden></p>
+  </form>
+  <footer>Ключі зберігаються лише в пам'яті твого бота на твоєму Cloudflare. Їх не видно ні на сторінці, ні в коді.</footer>
+  <script type="module">
+    const form = document.querySelector('form'), button = form.querySelector('button'), result = document.querySelector('#result');
+    const say = (place, text, ok, link) => {
+      place.hidden = !text;
+      place.className = `answer ${ok === undefined ? '' : ok ? 'ok' : 'bad'}`;
+      place.textContent = text;
+      if (link) place.append(' ', Object.assign(document.createElement('a'), { href: link, textContent: 'Відкрити бота' }));
+    };
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const fields = [...form.querySelectorAll('input')], keys = Object.fromEntries(fields.map(({ name, value }) => [name, value.trim()]));
+      if (!Object.values(keys).some(Boolean)) return say(result, 'Встав хоча б один ключ.', false);
+      button.disabled = true;
+      say(result, 'Перевіряю, до пів хвилини…');
+      try {
+        const response = await fetch('/keys', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: location.hash.slice(1), ...keys }) });
+        if (response.status === 403) return say(result, 'Це посилання не діє. Попроси в Claude нове.', false);
+        if (!response.ok) throw new Error(`код ${response.status}`);
+        const answers = await response.json();
+        for (const field of fields) {
+          const answer = answers[field.name];
+          if (!answer) continue;
+          say(field.parentElement.querySelector('.answer'), answer.text, answer.saved, answer.link);
+          if (answer.saved) field.value = '';
+        }
+        say(result, '');
+      } catch (error) {
+        say(result, `Не вийшло зберегти: ${error.message}. Спробуй ще раз.`, false);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

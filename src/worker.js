@@ -3,8 +3,10 @@
 import { DurableObject } from 'cloudflare:workers';
 import script from '../public/app.js';
 import page from '../public/index.html';
+import keysPage from '../public/keys.html';
 import style from '../public/style.css';
 import { Bot } from './bot.js';
+import { Keys } from './keys.js';
 import { openWorkerSocket } from './po/sockets.js';
 import { PERIODS } from './quotes/history.js';
 import { nextCycle } from './quotes/recorder.js';
@@ -15,12 +17,12 @@ const CHART_CANDLES = 1000;
 const MAX_LIVE = 4; // pairs streamed at once: each one takes about 17% of the free daily limit if it runs all day
 
 // The files travel inside the program, so a key that may only change Workers is enough to publish everything.
-const FILES = { '/': [page, 'text/html'], '/app.js': [script, 'text/javascript'], '/style.css': [style, 'text/css'] };
+const FILES = { '/': [page, 'text/html'], '/keys': [keysPage, 'text/html'], '/app.js': [script, 'text/javascript'], '/style.css': [style, 'text/css'] };
 
 export default {
   fetch(request, env) {
     const [text, type] = FILES[new URL(request.url).pathname] ?? [];
-    if (text) return new Response(text, { headers: { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'max-age=300' } });
+    if (text && request.method !== 'POST') return new Response(text, { headers: { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'max-age=300' } });
     return quotes(env).fetch(request);
   },
   async scheduled(event, env) {
@@ -32,7 +34,7 @@ export default {
 const quotes = env => env.QUOTES.getByName('main', { locationHint: 'eeur' });
 
 export class QuoteHub extends DurableObject {
-  #bot; #feed; #recorder;
+  #bot; #feed; #recorder; #keys;
   #pages = new Map(); // open page -> { symbol, periodS } it is watching, or null
   #startedAt = Date.now();
   #updatedAt = null;
@@ -50,11 +52,12 @@ export class QuoteHub extends DurableObject {
         throw error;
       }
     };
+    this.#keys = new Keys({ sql: ctx.storage.sql, env, fetch: (...args) => fetch(...args) });
     this.#bot = new Bot({
       sql: ctx.storage.sql,
       openSocket: counted(openWorkerSocket),
       fetch: counted((...args) => fetch(...args)),
-      secrets: env,
+      secrets: this.#keys.secrets,
       onAssets: () => this.#showMarket(),
       onTicks: (symbol, ticks) => this.#show({ type: 'ticks', symbol, ticks, sentAt: Date.now() }, symbol),
       log: text => console.log(text),
@@ -89,12 +92,24 @@ export class QuoteHub extends DurableObject {
     const url = new URL(request.url);
     if (url.pathname === '/live' && request.headers.get('Upgrade') === 'websocket') return this.#openPage();
     try {
+      if (url.pathname === '/keys') return await this.#saveKeys(await request.json());
       if (url.pathname === '/candles') return await this.#downloadCandles(url.searchParams);
       if (url.pathname === '/ticks') return await this.#downloadTicks(url.searchParams);
     } catch (error) {
       return new Response(error.message, { status: error instanceof RangeError ? 404 : 502 });
     }
     return new Response('Немає такої сторінки', { status: 404 });
+  }
+
+  /** New keys are used from a fresh start of this object: it forgets everything that is not in the storage. */
+  async #saveKeys(pasted) {
+    const answers = await this.#keys.save(pasted);
+    if (!answers) return new Response('Посилання не діє', { status: 403 });
+    if (Object.values(answers).some(({ saved }) => saved)) {
+      await this.ctx.storage.setAlarm(Date.now() + 2000);
+      setTimeout(() => this.ctx.abort('нові ключі'), 1000);
+    }
+    return Response.json(answers);
   }
 
   async #openPage() {
