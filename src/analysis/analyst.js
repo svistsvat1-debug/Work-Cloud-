@@ -51,6 +51,8 @@ const LIGHT = 0.1; // a chart without setups takes so much of the work of one wi
 
 /** Signals with a measured advantage; the others are for practice. */
 export const isProven = kind => !['lean', 'technical', 'turbo'].includes(kind);
+/** Two opinions about one option: halfway between their odds. */
+const middle = (a, b) => { const odds = Math.sqrt(a / (1 - a) * b / (1 - b)); return odds / (1 + odds); };
 /** From this chance a jump is a better answer to whoever asks than a technical signal, which wins every second time. */
 export const LEAN = 0.53;
 
@@ -152,7 +154,8 @@ export class Analyst {
   /**
    * The boomerang of this very minute: of all pairs whose candle has just closed far too big the one that promises most,
    * the others in `others`. null when there is none, when it is too late for it, or when scheduled news comes out at the
-   * close of the candle or before the option ends.
+   * close of the candle or before the option ends. The model of the recoil sees the same jump with other eyes, so the
+   * chance is the middle of both opinions: blindly it made 66.5% of what had been 63.2%.
    */
   async boomerang() {
     const now = this.#now(), closed = Math.floor(now / boomerang.STEP) * boomerang.STEP, ends = now + boomerang.EXPIRY * 1000;
@@ -161,12 +164,18 @@ export class Analyst {
     for (const asset of this.#feed.active()) {
       if (asset.otc || !boomerang.isMeasured(asset.symbol) || !asset.expiries.includes(boomerang.EXPIRY) || !isTraded(asset, now, ends)) continue;
       const view = await this.#boomerangOf(asset, closed).catch(() => null); // a pair whose candles cannot be had is simply left out
-      if (!view) continue;
-      const chance = this.#experience.chance('boomerang', view.chance);
-      options.push({ kind: 'boomerang', asset, expiry: boomerang.EXPIRY, side: view.side, chance, value: expectedValue(chance, asset.payout), view });
+      if (view) options.push({ kind: 'boomerang', asset, expiry: boomerang.EXPIRY, side: view.side, view });
+    }
+    if (!options.length) return null;
+    const jumps = new Map((await this.#jumps()).map(jump => [jump.asset.symbol, jump]));
+    for (const option of options) {
+      const { asset, side, view } = option, jump = jumps.get(asset.symbol);
+      if (jump) view.chance = middle(view.chance, jump.back === side ? jump.chance : 1 - jump.chance);
+      option.chance = this.#experience.chance('boomerang', view.chance);
+      option.value = expectedValue(option.chance, asset.payout);
     }
     options.sort((a, b) => b.value - a.value);
-    return options.length ? { ...options[0], others: options.slice(1).map(({ asset, side, chance }) => ({ asset, side, chance })) } : null;
+    return { ...options[0], others: options.slice(1).map(({ asset, side, chance }) => ({ asset, side, chance })) };
   }
 
   async #boomerangOf({ symbol }, closed) {

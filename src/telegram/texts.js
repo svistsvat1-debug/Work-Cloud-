@@ -123,7 +123,7 @@ const shareOf = ([wins, losses]) => wins / (wins + losses);
 const boomerangReason = ({ rule, at, size, row, others }, asset, side, zone) => [
   `🕯 ${rule === 'hour' ? `Рівно о ${clock(at, zone)} закрилась свічка M3,` : `${row} ${plural(row, 'свічка', 'свічки', 'свічок')} M3 поспіль в один бік, остання –`} у ${number(size, 1)} раза більша за звичайну.`,
   `Справжня пара за 3 хвилини різко пішла ${side > 0 ? 'вниз' : 'вгору'}. Після таких ривків вона здебільшого трохи вертається, тому ставимо проти.`,
-  `${rule === 'hour' ? 'Завелика свічка рівно о цілій годині' : 'Завелика свічка після трьох того самого кольору'}: за 5 хвилин ціна верталась ${BOOMERANG.results[rule][0]} ${among(BOOMERANG.results[rule][0] + BOOMERANG.results[rule][1])} разів (${percent(shareOf(BOOMERANG.results[rule]), 1)}). Шанс у сигналі враховує ще час доби, розмір свічки й пару.`,
+  `${rule === 'hour' ? 'Завелика свічка рівно о цілій годині' : 'Завелика свічка після трьох того самого кольору'}: за 5 хвилин ціна верталась ${BOOMERANG.results[rule][0]} ${among(BOOMERANG.results[rule][0] + BOOMERANG.results[rule][1])} разів (${percent(shareOf(BOOMERANG.results[rule]), 1)}). Шанс у сигналі – посередині між двома думками: перша зважає на час доби, розмір свічки й пару, друга – модель «Відскоку».`,
   'Хвилина запізнення коштує 1–2%, далі перевага тане.', ...othersLine(others),
   'Як шукати такі свічки самому: «📚 Правила» → «Бумеранг».',
 ];
@@ -463,7 +463,7 @@ const sourceLine = sources => `Джерело: ${sources.map(([name, url]) => (u
 
 /** How many returns a week every threshold brings, measured on three months of all pairs; and how many boomerangs and recoils, in the blind test of 2024-2026. */
 const RETURNS_A_WEEK = { 0.55: 40, 0.58: 26, 0.6: 16, 0.65: 6, 0.7: 3, 0.75: 2 };
-const JUMPS_A_WEEK = { 0.55: 60, 0.58: 25, 0.6: 14, 0.65: 3 };
+const JUMPS_A_WEEK = { 0.55: 59, 0.58: 22, 0.6: 12, 0.65: 2 };
 
 /** `events`: how many events of this week are above the threshold. */
 export function settingsMenu(settings, { now, ai, events }) {

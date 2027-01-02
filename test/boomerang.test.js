@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { openStorage } from '../cli/sqlite.js';
 import { boomerangAt, chanceOf, lostRows, readChart } from '../src/analysis/boomerang.js';
 import { Journal } from '../src/analysis/journal.js';
+import { FEATURES } from '../src/analysis/recoil.js';
 import { Bot } from '../src/bot.js';
 import { BOOMERANG } from '../src/knowledge/boomerang.js';
 import { CHAPTERS, PRINCIPLES } from '../src/knowledge/principles.js';
@@ -126,10 +127,10 @@ test('ставка в повідомленнях: після першого мі
 /** The price of a pair climbs by `height` in the three minutes before `at`, and then goes `back` as far as that in five minutes. */
 const wave = (at, height, back) => t => height * (Math.min(1, Math.max(0, (t - at) / (3 * MINUTE) + 1)) - back * Math.min(1, Math.max(0, (t - at) / (5 * MINUTE))));
 
-function start(broker, releases = {}) {
+function start(broker, releases = {}, recoil = { pairs: {}, trees: [] }) {
   const telegram = new FakeTelegram();
   const timetable = { habits: { trees: [], pairs: {} }, clock: { until: 0, events: [] }, news: { until: 0, groups: {} }, releases };
-  const bot = new Bot({ sql: openStorage(), walks: {}, timetable, recoil: { pairs: {}, trees: [] }, openSocket: broker.openSocket, fetch: telegram.fetch, secrets: { TELEGRAM_BOT_TOKEN: 'token' } });
+  const bot = new Bot({ sql: openStorage(), walks: {}, timetable, recoil, openSocket: broker.openSocket, fetch: telegram.fetch, secrets: { TELEGRAM_BOT_TOKEN: 'token' } });
   const cycle = () => during(bot.update().then(() => bot.work()));
   const run = async until => {
     while (nextCycle(Date.now()) < until) {
@@ -192,6 +193,26 @@ test('після мінуса результат підказує подвоєн
   telegram.press('🔍 Чому');
   await pass(500);
   assert.match(telegram.last.text, /(свічок|свічки) M3 поспіль в один бік/);
+});
+
+test('Бумеранг питає модель Відскоку: шанс – посередині між двома думками', async () => {
+  const chances = [], told = [];
+  for (const leaf of [null, 0.9, -0.9]) { // the model knows nothing; 71% for the way back; 29%
+    mock.timers.reset();
+    startClock(HOUR_CANDLE - 8 * MINUTE + 20_000);
+    const broker = new FakeBroker({ pairs: PAIRS }), up = wave(HOUR_CANDLE, 0.05, 0.5);
+    broker.shift = (t, symbol) => (symbol === 'GBPCHF' ? up(t) : 0);
+    const { bot, telegram, cycle, run } = start(broker, {}, leaf ? { pairs: { GBPCHF: 5 }, trees: [[FEATURES.indexOf('z3'), 2, 0, leaf]] } : undefined);
+    await cycle();
+    telegram.write('/start');
+    await run(HOUR_CANDLE + 5000);
+    chances.push((await bot.analyst.boomerang()).chance);
+    told.push(telegram.texts.some(text => /^(🪃|⚡️) <b>/.test(text)));
+  }
+  const [alone, both, against] = chances, odds = p => Math.log(p / (1 - p));
+  assert.ok(Math.abs(odds(both) - (odds(alone) + 0.9) / 2) < 1e-9, `${alone} → ${both}`);
+  assert.ok(Math.abs(odds(against) - (odds(alone) - 0.9) / 2) < 1e-9, `${alone} → ${against}`);
+  assert.deepEqual(told, [true, true, false], 'коли модель чекає продовження, сигналу немає');
 });
 
 const QUIET = {
