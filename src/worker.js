@@ -26,7 +26,7 @@ export default {
     return quotes(env).fetch(request);
   },
   async scheduled(event, env) {
-    await quotes(env).ensureRunning();
+    await quotes(env).ensureRunning(env.VERSION?.timestamp);
   },
 };
 
@@ -66,9 +66,17 @@ export class QuoteHub extends DurableObject {
     this.#recorder = this.#bot.recorder;
   }
 
-  async ensureRunning() {
+  /** @param {string} [newest] when the version that is asking was deployed: Cloudflare lets a busy object run an old one */
+  async ensureRunning(newest) {
     const planned = await this.ctx.storage.getAlarm();
     if (planned === null || planned < Date.now() - 2 * MINUTE) await this.ctx.storage.setAlarm(Date.now());
+    if (Date.parse(newest) > Date.parse(this.env.VERSION?.timestamp)) await this.#restart('нова версія бота');
+  }
+
+  /** Starts this object afresh in a moment: it keeps only what is in the storage. */
+  async #restart(reason) {
+    await this.ctx.storage.setAlarm(Date.now() + 2000);
+    setTimeout(() => this.ctx.abort(reason), 1000);
   }
 
   async alarm() {
@@ -101,14 +109,10 @@ export class QuoteHub extends DurableObject {
     return new Response('Немає такої сторінки', { status: 404 });
   }
 
-  /** New keys are used from a fresh start of this object: it forgets everything that is not in the storage. */
   async #saveKeys(pasted) {
     const answers = await this.#keys.save(pasted);
     if (!answers) return new Response('Посилання не діє', { status: 403 });
-    if (Object.values(answers).some(({ saved }) => saved)) {
-      await this.ctx.storage.setAlarm(Date.now() + 2000);
-      setTimeout(() => this.ctx.abort('нові ключі'), 1000);
-    }
+    if (Object.values(answers).some(({ saved }) => saved)) await this.#restart('нові ключі');
     return Response.json(answers);
   }
 
