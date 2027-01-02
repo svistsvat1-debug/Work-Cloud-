@@ -1,15 +1,17 @@
 // Looks over the whole market and says which option is the best one right now.
 //
-// Five kinds of candidates, and they are never mixed up. Three have an advantage proven on days they had not seen:
+// Six kinds of candidates, and they are never mixed up. Four have an advantage proven on days they had not seen:
 //  - `return`: an OTC pair is due to jump back to the real price (see sync.js);
 //  - `clock`: a real pair goes the same way at the same minute of most trading days (see clock.js);
-//  - `news`: real pairs sink right before scheduled news and come back right after it (see clock.js).
+//  - `news`: real pairs sink right before scheduled news and come back right after it (see clock.js);
+//  - `boomerang`: a real pair comes back after a candle far too big for its chart (see boomerang.js).
 // The others have none. On OTC quotes they win as often as a coin does:
 //  - `technical`: classic setups on all timeframes, for options from a minute to four hours;
 //  - `turbo`: the same on candles of five seconds, for options of 15 and 30 seconds.
 
 import { breakEvenWinRate, isTraded } from '../po/market.js';
 import { PERIODS } from '../quotes/history.js';
+import * as boomerang from './boomerang.js';
 import { toSeries } from './series.js';
 import { Chart, strongestLevels } from './chart.js';
 import { ANALYSED, FIRST, LOOK, examine, survey } from './technical.js';
@@ -114,6 +116,32 @@ export class Analyst {
     });
   }
 
+  /**
+   * The boomerang of this very minute: of all pairs whose candle has just closed far too big the one that promises most,
+   * the others in `others`. null when there is none, when it is too late for it, or when scheduled news comes out at the
+   * close of the candle or before the option ends.
+   */
+  async boomerang() {
+    const now = this.#now(), closed = Math.floor(now / boomerang.STEP) * boomerang.STEP, ends = now + boomerang.EXPIRY * 1000;
+    if (now > closed + boomerang.GRACE || this.#news().some(release => release >= closed && release <= ends)) return null;
+    const options = [];
+    for (const asset of this.#feed.active()) {
+      if (asset.otc || !boomerang.isMeasured(asset.symbol) || !asset.expiries.includes(boomerang.EXPIRY) || !isTraded(asset, now, ends)) continue;
+      const view = await this.#boomerangOf(asset, closed).catch(() => null); // a pair whose candles cannot be had is simply left out
+      if (!view) continue;
+      const chance = this.#experience.chance('boomerang', view.chance);
+      options.push({ kind: 'boomerang', asset, expiry: boomerang.EXPIRY, side: view.side, chance, value: expectedValue(chance, asset.payout), view });
+    }
+    options.sort((a, b) => b.value - a.value);
+    return options.length ? { ...options[0], others: options.slice(1).map(({ asset, side, chance }) => ({ asset, side, chance })) } : null;
+  }
+
+  async #boomerangOf({ symbol }, closed) {
+    const chart = boomerang.readChart((await this.#recorder.candles(symbol, boomerang.STEP / 1000, boomerang.CANDLES)).closed);
+    const found = boomerang.boomerangAt(chart, chart.n - 1);
+    return found?.at === closed ? { ...found, chance: boomerang.chanceOf(found, symbol) } : null;
+  }
+
   /** Until when the calendar of news is filled in; null without one. */
   get newsEnd() { return this.#clock.lastNews ? Date.parse(this.#clock.lastNews) : null; }
 
@@ -207,7 +235,7 @@ export class Analyst {
   /** When scheduled news comes out, from the last ones that may still be felt to those that the longest option could meet. */
   #news() {
     const now = this.#now();
-    return [...new Set(this.#clock.moments(now - NEWS_AROUND - MINUTE, now + LONGEST).filter(({ kind }) => kind === 'news').map(({ release }) => release))];
+    return this.#clock.releases(now - NEWS_AROUND, now + LONGEST + MINUTE);
   }
 
   /** Options that close while the pair is still traded and, on the real market, before the next news. */

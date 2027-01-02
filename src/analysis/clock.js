@@ -103,7 +103,7 @@ export function newsChance(row, usual, own = []) {
 }
 
 export class ClockWatch {
-  #sql; #feed; #now; #events;
+  #sql; #feed; #now; #events; #releases;
   /** The last day of the calendar of news, «2027-12-30». */
   lastNews;
   #own = new Map(); // id of an event and a pair -> what the bot has seen since the study: Map(t -> results, one for every entry)
@@ -122,7 +122,8 @@ export class ClockWatch {
       ...clock.events.map(event => ({ ...event, kind: 'clock', id: [event.zone, event.on, event.at, event.minutes].filter(Boolean).join(' '), until: clock.until })),
       ...newsEvents(releases, news),
     ];
-    this.lastNews = Object.values(releases).flatMap(release => Object.values(release.news).flat()).sort().at(-1);
+    this.#releases = Object.values(releases).map(({ zone, at, news: lists }) => ({ zone, at, days: new Set(Object.values(lists).flat()) }));
+    this.lastNews = this.#releases.flatMap(({ days }) => [...days]).sort().at(-1);
     sql.exec('CREATE TABLE IF NOT EXISTS clock_days (id TEXT, t INTEGER, results TEXT, PRIMARY KEY (id, t)) WITHOUT ROWID');
     for (const event of this.#events) for (const symbol of Object.keys(event.pairs)) this.#own.set(`${event.id} ${symbol}`, new Map());
     const oldest = Math.min(now(), ...this.#events.map(({ until }) => until));
@@ -139,6 +140,9 @@ export class ClockWatch {
     return this.#events.flatMap(event => timesOf(event, from, to).map(at => ({ ...describe(event, at), pairs: Object.keys(event.pairs).map(symbol => this.#record(event, symbol)) })))
       .sort((a, b) => a.at - b.at);
   }
+
+  /** When scheduled news comes out between two moments, whatever the prices do then. */
+  releases(from, to) { return this.#releases.flatMap(release => timesOf(release, from, to)); }
 
   /**
    * Finds out how the events that have passed since the study ended.

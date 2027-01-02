@@ -3,7 +3,7 @@
 import { isProven } from '../analysis/analyst.js';
 import { SETUPS } from '../analysis/setups.js';
 import { FRAMES, SECONDS } from '../analysis/technical.js';
-import { PRINCIPLES } from '../knowledge/principles.js';
+import { CHAPTERS, PRINCIPLES } from '../knowledge/principles.js';
 import { FAMILIES, SETUP_RULES } from '../knowledge/rules.js';
 import { describe } from '../ai/advisor.js';
 import { PERIODS } from '../quotes/history.js';
@@ -22,7 +22,7 @@ const AT_ONCE = 5; // automatic signals in one minute
 const BAD_LUCK = { signals: 12, deviations: 2.5 }; // so many closed signals, so far below the promise: that is no accident any more
 const CALENDAR_SHORT = 30 * DAY; // the calendar of news must be longer, otherwise the owner is reminded every morning
 
-const DEFAULTS = { zone: 'Europe/Kyiv', auto: true, minChance: 0.6, minPayout: 70, quiet: [23, 7], morning: true, ai: true };
+const DEFAULTS = { zone: 'Europe/Kyiv', auto: true, minChance: 0.6, minPayout: 70, quiet: [23, 7], morning: true, ai: true, chase: true };
 const CHOICES = { minChance: [0.55, 0.58, 0.6, 0.65, 0.7, 0.75], minPayout: [50, 60, 70, 80, 85, 90], quiet: [null, [23, 7], [22, 8], [0, 9]] };
 
 /**
@@ -47,6 +47,7 @@ const DESCRIPTIONS = [
   ['plan', 'Найближчі сильні моменти'], ['stats', 'Чесна статистика сигналів'], ['pairs', 'Пари й виплати'], ['rules', 'База знань'], ['settings', 'Налаштування'],
 ];
 const VERSION = 2; // of the keyboard and the commands: when it grows, the owner gets the new ones together with say.UPDATE
+const CHARTS = { return: PERIODS.h1, boomerang: PERIODS.m3 }; // the other signals are shown on the chart where they were found
 /** Buttons under a signal; whoever has asked for it can ask for another one. */
 const buttonsOf = ({ id, details: { asked } }) => [[['🔍 Чому', `why:${id}`], ...(asked ? [['🔁 Інший сигнал', asked in MODES ? asked : 'signal']] : [])]];
 
@@ -85,9 +86,10 @@ export class SignalBot {
   /** Called every minute after the quotes: results of closed signals, returns, new strong signals, the morning plan. */
   async minute() {
     await this.#quotesAreBack();
-    if (this.#owner) await this.#countDown();
     const settled = await this.#journal.settle(), lessons = settled.map(signal => this.#experience.learn(signal));
     if (!this.#owner) return;
+    if (this.#settings.auto) await this.#tellBoomerang();
+    await this.#countDown([...settled, ...this.#journal.open()]);
     await this.#introduce();
     await this.#admitAbsence();
     for (const [i, signal] of settled.entries()) await this.#tellResult(signal, lessons[i]);
@@ -161,6 +163,25 @@ export class SignalBot {
     }
   }
 
+  /** Its option has to be opened within a minute, so it goes out before everything else. */
+  async #tellBoomerang() {
+    const found = await this.#freshBoomerang();
+    if (!found || found.chance < this.#settings.minChance) return;
+    const signal = this.#writeDown(found);
+    const message = await this.#tell(say.signalText(signal, found.asset, { ...this.#settings, now: this.#now() }), { silent: this.#isQuiet(), buttons: buttonsOf(signal) });
+    this.#journal.note(signal.id, { message });
+    await this.#showChart(this.#owner.chat, message, found);
+  }
+
+  /** One at a time: while there is an open option on a boomerang, no other is given, otherwise the stakes could not follow each other. */
+  async #freshBoomerang() {
+    if (this.#openBoomerang()) return null;
+    const found = await this.#analyst.boomerang();
+    return found?.value >= WORTH ? found : null;
+  }
+
+  #openBoomerang() { return this.#journal.open().find(({ kind }) => kind === 'boomerang'); }
+
   /** Events are announced a few minutes early, with the exact time to open the option. */
   async #tellEvents() {
     const told = [];
@@ -173,12 +194,12 @@ export class SignalBot {
     for (const one of told) await this.#addOpinion(...one);
   }
 
-  /** A message about an event tells every minute anew how long is left, and once its moment has passed, that it is too late. */
-  async #countDown() {
+  /** A message whose option must be opened in time tells every minute anew how long is left, and then that it is too late. */
+  async #countDown(signals) {
     const now = this.#now();
-    for (const signal of this.#journal.open()) {
+    for (const signal of signals) {
       const { message, opinion, over } = signal.details;
-      if (!EVENTS.includes(signal.kind) || !message || over) continue;
+      if (!say.hasDeadline(signal.kind) || !message || over) continue;
       if (say.isOver(signal, now)) this.#journal.note(signal.id, { over: true });
       const text = say.signalText(signal, this.#asset(signal), { ...this.#settings, now, opinion });
       await this.#telegram.edit(this.#owner.chat, message, text, buttonsOf(signal)).catch(error => this.#log(error.message));
@@ -202,7 +223,7 @@ export class SignalBot {
   }
 
   async #tellResult(signal, lesson) {
-    await this.#tell(say.resultText(signal, this.#asset(signal), this.#journal.stats(signal.kind), lesson), { replyTo: signal.details.message, silent: this.#isQuiet() });
+    await this.#tell(say.resultText(signal, this.#asset(signal), this.#journal.stats(signal.kind), { lesson, chase: this.#settings.chase }), { replyTo: signal.details.message, silent: this.#isQuiet() });
   }
 
   /** An advantage may end one day. When strong signals of a kind win clearly less often than promised, the owner is warned, at most once a week. */
@@ -296,7 +317,8 @@ export class SignalBot {
       case 'learned': return this.#telegram.send(chat, say.learnedText(this.#experience.summary(), this.#lessons(), this.#settings));
       case 'rating': return this.#telegram.send(chat, say.ratingText({ otc: this.#memory.ranking('otc'), real: this.#memory.ranking('real') }));
       case 'rules': return show(say.rulesMenu());
-      case 'principle': return PRINCIPLES[value] && show({ text: say.principleText(value), buttons: [[['‹ До бази знань', 'rules']]] });
+      case 'chapter': return CHAPTERS[value] && show(say.chapterMenu(value));
+      case 'principle': return PRINCIPLES[value] && show(say.principlePage(value, { ...this.#settings, now: this.#now() }));
       case 'family': return FAMILIES[value] && show(say.familyMenu(value, SETUPS));
       case 'rule': return SETUP_RULES[value] && show({ text: this.#rule(value), buttons: [[['‹ Назад', `family:${SETUPS.find(setup => setup.id === value).family}`]]] });
       case 'chart': {
@@ -326,6 +348,8 @@ export class SignalBot {
       const pairs = this.#analyst.ready(this.#settings.minPayout).length, early = !this.#analyst.ready().length;
       const search = early ? '⏳ Я щойно запустився й завантажую свічки. Сигнал пришлю сам – за хвилину чи дві.' : `🔎 Перевіряю ${pairs} ${say.plural(pairs, 'пару', 'пари', 'пар')} на ${mode === 'turbo' ? '5-секундних свічках' : 'п’яти таймфреймах'}…`;
       if (message) await this.#telegram.edit(chat, message, search); else message = await this.#telegram.send(chat, search);
+      const sent = mode === 'signal' && this.#openBoomerang();
+      if (sent && !say.isOver(sent, this.#now())) return await this.#telegram.edit(chat, message, say.sentText(sent, this.#asset(sent), this.#settings));
       candidate = await this.#findStrong(mode) ?? (early ? null : await this.#findSetup(mode));
       if (!candidate) {
         if (early) { this.#waiting = { chat, mode, message }; return; }
@@ -339,7 +363,8 @@ export class SignalBot {
       this.#busy = false;
     }
     const chart = EVENTS.includes(candidate.kind) ? null : this.#showChart(chat, message, candidate);
-    const opinion = mode === 'turbo' ? null : await this.#opinion(candidate); // it would come after the option has closed
+    const hurry = mode === 'turbo' || candidate.kind === 'boomerang'; // an opinion would come when it is too late to open the option
+    const opinion = hurry ? null : await this.#opinion(candidate);
     if (opinion) {
       this.#journal.note(signal.id, { opinion });
       await show(opinion);
@@ -348,9 +373,8 @@ export class SignalBot {
   }
 
   /** The chart as an answer to a message. What the message says does not depend on it, so when the picture fails, nothing else does. */
-  async #showChart(chat, message, { kind, asset, side, expiry, view }, periodS = view?.main?.periodS ?? PERIODS.m5) {
+  async #showChart(chat, message, { kind, asset, side, expiry, view }, periodS = CHARTS[kind] ?? view?.main?.periodS ?? PERIODS.m5) {
     const { zone } = this.#settings, isReturn = kind === 'return';
-    if (isReturn) periodS = PERIODS.h1;
     const frame = Object.keys(PERIODS).find(name => PERIODS[name] === periodS).toUpperCase();
     try {
       const chart = await this.#analyst.chart(asset, periodS);
@@ -366,9 +390,11 @@ export class SignalBot {
     }
   }
 
-  /** A return that is due now, or an event that is about to come: for whoever asks, a small advantage is better than none. */
+  /** A boomerang of this minute, an event that is about to come or a return that is due: for whoever asks, a small advantage is better than none. */
   async #findStrong(mode) {
     const { from, to } = MODES[mode], fits = ({ expiry }) => mode === 'signal' || (expiry >= from && expiry <= to);
+    const boomerang = await this.#freshBoomerang();
+    if (boomerang && fits(boomerang)) return boomerang;
     const [event] = this.#nextEvents(MINUTE, SOON, 0).filter(fits).sort((a, b) => b.value - a.value);
     return event ?? this.#findReturn(fits);
   }
@@ -403,13 +429,12 @@ export class SignalBot {
 
   #writeDown(candidate, extra = {}) {
     const { kind, asset, view } = candidate;
-    if (EVENTS.includes(kind)) { // it opens later, so its price is not known yet
-      const others = candidate.others.map(other => ({ name: other.asset.name, side: other.side, chance: other.chance }));
-      return this.#journal.add({ ...candidate, details: { ...view, others, ...extra } });
-    }
-    const details = kind === 'return'
-      ? { chance: view.chance, last: view.last, until: view.until, back: view.back, target: view.target, real: view.real, price: view.price, early: candidate.early }
-      : { trends: view.trends, agree: view.agree, against: view.against };
+    const others = candidate.others?.map(other => ({ name: other.asset.name, side: other.side, chance: other.chance }));
+    if (EVENTS.includes(kind)) return this.#journal.add({ ...candidate, details: { ...view, others, ...extra } }); // it opens later, so its price is not known yet
+    const details = {
+      return: () => ({ chance: view.chance, last: view.last, until: view.until, back: view.back, target: view.target, real: view.real, price: view.price, early: candidate.early }),
+      boomerang: () => ({ ...view, others, step: this.#journal.rows(kind).step }),
+    }[kind]?.() ?? { trends: view.trends, agree: view.agree, against: view.against };
     return this.#journal.add({ ...candidate, price: this.#feed.last(asset.symbol)[1], details: { ...details, ...extra } });
   }
 
@@ -440,7 +465,7 @@ export class SignalBot {
       })),
       'відкриті сигнали': this.#journal.open().map(signal => ({ пара: this.#asset(signal).name, напрямок: signal.side > 0 ? 'вгору' : 'вниз', 'ціна входу': signal.price, закриття: say.clock(signal.closes, zone) })),
       'статистика повернень': this.#journal.stats('return'), 'статистика рухів за годинником': this.#journal.stats('clock'),
-      'статистика угод біля новин': this.#journal.stats('news'), 'статистика технічних': this.#journal.stats('technical'), 'статистика турбо': this.#journal.stats('turbo'),
+      'статистика угод біля новин': this.#journal.stats('news'), 'статистика «Бумерангу»': this.#journal.stats('boomerang'), 'статистика технічних': this.#journal.stats('technical'), 'статистика турбо': this.#journal.stats('turbo'),
     };
     const answer = await this.#advisor.answer(text, context).catch(error => `Gemini зараз не відповідає: ${error.message}`);
     await this.#telegram.edit(chat, message, `🤖 ${escape(answer)}`);
@@ -456,7 +481,7 @@ export class SignalBot {
 
   #stats() {
     return say.statsText({
-      stats: Object.fromEntries(Object.keys(say.KINDS).map(kind => [kind, this.#journal.stats(kind)])), open: this.#journal.open().length,
+      stats: Object.fromEntries(Object.keys(say.KINDS).map(kind => [kind, this.#journal.stats(kind)])), rows: this.#journal.rows('boomerang'), open: this.#journal.open().length,
       lessons: this.#lessons(), health: this.#returns.health(), zone: this.#settings.zone,
     });
   }

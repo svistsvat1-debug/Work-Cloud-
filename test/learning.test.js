@@ -74,8 +74,8 @@ test('пам’ять: нові сетапи беруть виміряне, ст
 test('як це виглядає в Telegram', () => {
   const mind = start(), asset = { name: 'EURUSD OTC', digits: 5 }, stats = { wins: 3, losses: 1 };
   const many = signal('win', { agree: ['pinBar', 'macdCross', 'bos', 'fvg'] });
-  assert.match(resultText(many, asset, stats, mind.learn(many)), /^✅ Плюс – EURUSD OTC ⬆️: 1,00000 → 1,10000\n⚪️ За 30 днів: 3 з 4 у плюс \(75%\)\n🧠 Вірю більше: .+, .+ і ще 2\. Менше: .+\.$/);
-  assert.doesNotMatch(resultText(signal('tie'), asset, stats, null), /🧠/);
+  assert.match(resultText(many, asset, stats, { lesson: mind.learn(many) }), /^✅ Плюс – EURUSD OTC ⬆️: 1,00000 → 1,10000\n⚪️ За 30 днів: 3 з 4 у плюс \(75%\)\n🧠 Вірю більше: .+, .+ і ще 2\. Менше: .+\.$/);
+  assert.doesNotMatch(resultText(signal('tie'), asset, stats), /🧠/);
   const memory = { signals: 1_234_567, until: NOW }, zone = { zone: 'Europe/Kyiv' };
   assert.match(learnedText(start().summary(), memory, zone), /: 0<\/b>\n\nПоки нічого[^]+останній урок – ср, 06\.01, 02:00/);
   for (let i = 0; i < 3; i++) for (const kind of ['technical', 'news']) mind.learn(signal('win', { kind, chance: 0.8 }));

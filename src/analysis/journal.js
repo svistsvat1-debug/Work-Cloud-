@@ -2,6 +2,8 @@
 
 const MINUTE = 60_000;
 const DAY = 86_400_000;
+/** The owner doubles the stake after a loss, but not for ever: 1, 2, 4, and then a new row begins. */
+export const STAKES = 3;
 
 export class Journal {
   #sql; #recorder; #now;
@@ -75,6 +77,25 @@ export class Journal {
       expected: decided.length ? decided.reduce((sum, row) => sum + row.chance, 0) / decided.length : null,
       profit: rows.reduce((sum, row) => sum + (row.result === 'win' ? row.payout / 100 : row.result === 'loss' ? -1 : 0), 0),
     };
+  }
+
+  /**
+   * The signals of a kind as rows of doubled stakes: a row ends with its first win, or lost after STAKES losses.
+   * @returns {{ step: number, won: number, lost: number, profit: number }} step: which stake of a row comes next, from 0;
+   *   the others are about the rows that have ended since a moment, profit in first stakes
+   */
+  rows(kind, since = this.#now() - 30 * DAY) {
+    const sum = { step: 0, won: 0, lost: 0, profit: 0 };
+    let row = 0;
+    for (const { closes, payout, result } of this.#sql.exec("SELECT closes, payout, result FROM signals WHERE kind = ? AND result IN ('win', 'loss') ORDER BY closes", kind)) {
+      const won = result === 'win', stake = 2 ** sum.step;
+      row += won ? stake * payout / 100 : -stake;
+      sum.step = won ? 0 : (sum.step + 1) % STAKES;
+      if (sum.step) continue;
+      if (closes >= since) { sum[won ? 'won' : 'lost'] += 1; sum.profit += row; }
+      row = 0;
+    }
+    return sum;
   }
 }
 

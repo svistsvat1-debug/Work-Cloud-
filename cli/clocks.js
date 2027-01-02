@@ -8,6 +8,11 @@ const TO_BERLIN = [0, 360]; // minutes; how the clocks differ most of the year, 
 const LENGTHS = [1, 2, 3, 5]; // of the option, in minutes
 const APART = 15; // minutes: closer ones are the same event
 const FRESH_MONTHS = 3;
+/** Whether an option of so many minutes can be had on a real pair. `t`: when it opens, in minutes since the epoch. */
+export function isOpen(symbol, t, minutes) {
+  const utc = t % DAY, weekday = (Math.floor(t / DAY) + 4) % 7;
+  return weekday > 0 && weekday < 6 && utc >= (OPENS[symbol] ?? 0) && utc + minutes <= CLOSES;
+}
 export const EVERY_DAY = 0; // weekday of an event that comes on all trading days; 1 is Monday, 5 is Friday
 /**
  * What makes an event. proven: standard deviations of its clearest pair; those below did not come back often enough to

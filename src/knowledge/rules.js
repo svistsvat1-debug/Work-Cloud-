@@ -35,6 +35,7 @@ export const SOURCES = {
   bulkowski: ['Т. Булковскі: свічкові моделі (Fidelity)', 'https://www.fidelity.com/bin-public/060_www_fidelity_com/documents/InvestmentCandles2.pdf'],
   expiries: ['DayTrading.com: строки бінарних опціонів', 'https://www.daytrading.com/binary-options-contract-lengths'],
   fixings: ['Крон, Мюллер, Велан (Journal of Finance, 2024): долар і щоденні фіксинги', 'https://www.bankofcanada.ca/2021/10/staff-working-paper-2021-48/'],
+  wmr: ['LSEG: довідкові курси валют щогодини', 'https://www.lseg.com/content/dam/ftse-russell/en_us/documents/methodology/wmr-methodology.pdf'],
   fca: ['FCA, нагляд Великої Британії (2023): як банки розсувають ціни перед новинами', 'https://www.fca.org.uk/publications/occasional-papers/op-63-hfts-dealer-banks-liquidity-fx-trading'],
   ecb: ['ЄЦБ: довідкові курси', 'https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html'],
   noon: ['LSEG: довідковий курс канадського долара опівдні', 'https://www.lseg.com/content/dam/ftse-russell/en_us/documents/policy-documents/12pm-est-fix-configuration.pdf'],

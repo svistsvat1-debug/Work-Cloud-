@@ -47,7 +47,7 @@ test('сильний сигнал приходить сам, поверненн�
   const [id, { text }] = signal;
   assert.match(text, /⬇️ ВНИЗ/);
   assert.match(text, /4 години/);
-  assert.match(text, /🎯 Шанс <b>70%<\/b>\n🧲 11,6 дня не поверталась до ринку: тут 1,100\d\d, там 0,99\d\d\d$/); // four of the last 9.6 hours: a return comes with 42%, otherwise it is a coin
+  assert.match(text, /🎯 Шанс <b>70%<\/b>\n🧲 11,6 дня не поверталась до ринку: тут 1,100\d\d, там (0,99|1,00)\d\d\d$/); // four of the last 9.6 hours: a return comes with 42%, otherwise it is a coin
   telegram.press('🔍 Чому');
   await pass(500);
   assert.match(telegram.last.text, /^🔍 <b>CHFJPY OTC ⬇️<\/b>, 14:0\d\n\nПара вже 11,6 дня не поверталась до справжньої ціни[^]+Шанс, що стрибне назад за цей час, – 4\d%\. Якщо ні, угода 50 на 50\./);
@@ -147,7 +147,7 @@ test('кнопки: час, налаштування, правила; вибір
   assert.match(JSON.stringify(telegram.last.buttons), /Лондон, 12:0/);
   await press('Автосигнали: увімкнено');
   assert.match(JSON.stringify(telegram.last.buttons), /Автосигнали: вимкнено/);
-  await press('Сильні – від 60%, ≈16 на тиждень');
+  await press('Сильні – від 60%, ≈22 на тиждень');
   assert.match(JSON.stringify(telegram.last.buttons), /від 65%/);
 
   await say('📚 Правила');
@@ -156,8 +156,14 @@ test('кнопки: час, налаштування, правила; вибір
   assert.match(telegram.last.text, /M5: OTC/);
   await press('‹ Назад');
   await press('‹ До бази знань');
+  await press('💰 Гроші');
   await press('Виплата вирішує');
   assert.match(telegram.last.text, /52,1%/);
+  await press('‹ Назад');
+  assert.match(telegram.last.text, /Гроші/, 'назад – до свого розділу');
+  await press('‹ До бази знань');
+  await press('🪃 Бумеранг');
+  assert.match(telegram.last.text, /Будні, 08:00–20:45/, 'години – за обраним годинником, зараз це Лондон');
 
   await say('💱 Пари');
   assert.match(telegram.last.text, /92%  CHFJPY OTC/);

@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { chanceOf as boomerangChance, partOf } from '../src/analysis/boomerang.js';
 import { ENTRIES, chanceOf, movesAt, newsChance, newsEvents, shareOf, timesOf } from '../src/analysis/clock.js';
 import { WALKS } from '../src/analysis/seed.js';
 import { ReturnWatch } from '../src/analysis/returns.js';
@@ -18,6 +19,7 @@ import { openNodeSocket } from '../src/po/sockets.js';
 import { mergeCandles } from '../src/quotes/candles.js';
 import { QuoteFeed } from '../src/quotes/feed.js';
 import { PERIODS, downloadCandles } from '../src/quotes/history.js';
+import { countOf, findBoomerangs, fit, oneByOne, seriesAtOnce, seriesOf } from './boomerangs.js';
 import { ClockCounts, EVERY_DAY, KNOWN, ZONES, timeOf } from './clocks.js';
 import { openStorage } from './sqlite.js';
 
@@ -30,7 +32,9 @@ const HELP = `Готує дані, з якими бот починає робо�
   npm run study -- clock            у які хвилини дня чи тижня справжні пари йдуть в один бік → src/knowledge/clock.js
                                     (перший раз – години дві, можна зупиняти; потім лише нові місяці)
   npm run study -- news             як ідуть справжні пари перед новинами з src/knowledge/calendar.js і після них
-                                    → src/knowledge/news.js (двадцять хвилин; раз на рік, коли допишеш нові дні)`;
+                                    → src/knowledge/news.js (двадцять хвилин; раз на рік, коли допишеш нові дні)
+  npm run study -- boomerang        як часто ціна справжніх пар вертається після завеликої свічки → src/knowledge/boomerang.js
+                                    (за ті самі місяці, що й clock; «boomerang 72» – за 72 місяці, перший раз довго)`;
 
 const DAY = 86_400_000;
 const FOLDER = process.env.STUDY_FOLDER ?? 'data/study';
@@ -44,6 +48,7 @@ const SOURCES = {
 const CONNECTIONS = 8;
 const CLOCK_BLOCKS = 22; // months of minutes behind the clock
 const CLOCK_TEST = 6; // the first months, which the blind test only learns from
+const TRIALS = 6, TRIALS_FROM = 2; // the blind test of the boomerang: parts of the history, and how many of them are only learnt from
 const S5_BEGIN = Date.UTC(2025, 4, 15); // the broker has no candles of five seconds before
 const NEWS_LEAST = 0.65; // chance of a pair that is worth keeping in the table of the news: in the blind test lower ones did not pay
 const NEWS_DAYS = 5; // of a pair at such news, before anything is said about it
@@ -55,7 +60,7 @@ const STILL = 30 * DAY; // a pair without a move for so long is frozen: the brok
 const fileOf = (source, symbol, block) => `${FOLDER}/${source}/${encodeURIComponent(symbol)}.${block}.bin`;
 const unitOf = source => (SOURCES[source].periodS < 60 ? 5000 : 60_000);
 
-const commands = { walks: saveWalks, download, setups: measure, clock: studyClock, news: studyNews };
+const commands = { walks: saveWalks, download, setups: measure, clock: studyClock, news: studyNews, boomerang: studyBoomerang };
 const command = isMainThread ? commands[process.argv[2]] : count;
 if (command) await command(); else console.log(HELP);
 process.exit(0);
@@ -161,16 +166,24 @@ async function measureMoves(options) {
   return options.map(option => ({ ...option, moves: known.get(keyOf(option)) }));
 }
 
-/** Finds the events of the clock on candles of a minute, tests the search blindly, then measures every event by seconds. */
-async function studyClock() {
+/**
+ * Candles of a minute of the real currency pairs for so many months.
+ * @returns {Promise<{ pairs: object[], blocks: number[], from: number, until: number, releases: number[] }>} blocks: the newest first; releases: when scheduled news came out
+ */
+async function realMinutes(months) {
   const pairs = (await saveAssets()).filter(({ otc, type }) => !otc && type === 'currency');
   const newest = -Math.floor((Date.now() - ANCHOR) / SOURCES.m1.blockMs); // months after the anchor have negative numbers
-  const blocks = Array.from({ length: CLOCK_BLOCKS }, (_, i) => newest + i);
+  const blocks = Array.from({ length: months }, (_, i) => newest + i);
   await downloadBlocks(blocks.flatMap(block => pairs.map(asset => ({ source: 'm1', asset, block }))));
-
-  const monthOf = t => new Date(t).getUTCFullYear() * 12 + new Date(t).getUTCMonth();
-  const until = ANCHOR - newest * SOURCES.m1.blockMs, from = until - CLOCK_BLOCKS * SOURCES.m1.blockMs;
+  const until = ANCHOR - newest * SOURCES.m1.blockMs, from = until - months * SOURCES.m1.blockMs;
   const releases = Object.values(RELEASES).flatMap(({ zone, at, news }) => timesOf({ zone, at, days: new Set(Object.values(news).flat()) }, from, until));
+  return { pairs, blocks, from, until, releases };
+}
+
+/** Finds the events of the clock on candles of a minute, tests the search blindly, then measures every event by seconds. */
+async function studyClock() {
+  const { pairs, blocks, from, until, releases } = await realMinutes(CLOCK_BLOCKS);
+  const monthOf = t => new Date(t).getUTCFullYear() * 12 + new Date(t).getUTCMonth();
   const busy = new Set(releases.flatMap(t => [-3, -2, -1, 0, 1, 2].map(minute => t / 60_000 + minute)));
   const counts = new ClockCounts(pairs.map(({ symbol }) => symbol), monthOf(from), monthOf(until - 1) - monthOf(from) + 1, busy);
   for (const { symbol } of pairs) for (const block of [...blocks].reverse()) counts.add(symbol, await readRows('m1', symbol, block));
@@ -214,6 +227,54 @@ async function studyClock() {
 // pairs: symbol -> [side, wins, losses on all such days since May 2025, wins, losses on the last 60 of them], for an option
 // opened five seconds late. The weaker events, see KNOWN in cli/clocks.js, count all days since 2021.
 export const CLOCK = {\n  until: ${until},\n  events: [\n${lines.join('\n')}\n  ],\n};\n`);
+}
+
+/** Finds every boomerang, tests what the bot would have promised blindly, then writes down the chances. */
+async function studyBoomerang() {
+  const { pairs, blocks, from, until, releases } = await realMinutes(Number(process.argv[3] ?? CLOCK_BLOCKS));
+  const busy = new Set(releases.map(t => t / 60_000)), found = [];
+  for (const { symbol } of pairs) found.push(...findBoomerangs(symbol, await joinRows(symbol, blocks), busy));
+  const share = ([wins, losses]) => `${(100 * wins / (wins + losses)).toFixed(1)}% із ${wins + losses}`;
+  const show = (name, list) => console.log(`  ${name}: одразу ${share(countOf(list))}, на хвилину пізніше ${share(countOf(list, 1))}`);
+  const isDay = ({ at }) => partOf(at) !== 'night';
+
+  console.log('\nЯк часто ціна верталась за 5 хвилин');
+  for (const [rule, list] of Map.groupBy(found, ({ rule }) => rule)) {
+    show(`${rule}, 08:00–20:45 UTC`, list.filter(isDay));
+    for (const [part, own] of Map.groupBy(list, ({ at }) => partOf(at))) show(`${rule} ${part}`, own);
+  }
+  for (const [year, list] of Map.groupBy(found.filter(isDay), ({ at }) => new Date(at).getUTCFullYear())) show(year, list);
+
+  console.log('\nСліпа перевірка: шанси обіцяно лише за тим, що було раніше');
+  const length = (until - from) / TRIALS, trials = Array.from({ length: TRIALS - TRIALS_FROM }, (_, i) => from + (TRIALS_FROM + i) * length).flatMap(border => {
+    const measured = fit(found.filter(({ at }) => at < border));
+    return found.filter(({ at, symbol }) => at >= border && at < border + length && symbol in measured.pairs).map(one => ({ ...one, chance: boomerangChance(one, one.symbol, measured) }));
+  });
+  for (const [least, most] of [[0, 0.55], [0.55, 0.6], [0.6, 0.65], [0.65, 1]]) {
+    const list = trials.filter(({ chance: c }) => c >= least && c < most);
+    if (list.length) show(`обіцяно ${(100 * list.reduce((sum, { chance: c }) => sum + c, 0) / list.length).toFixed(1)}%`, list);
+  }
+
+  const measured = fit(found), chosen = oneByOne(found.filter(isDay), measured);
+  const results = Object.fromEntries(Object.keys(measured.rules).map(rule => [rule, countOf(found.filter(one => one.rule === rule && isDay(one)))]));
+  const series = { next: seriesOf(chosen), same: seriesAtOnce(found.filter(isDay)) };
+  const lost = steps => steps.reduce((rest, [wins, losses]) => rest * losses / (wins + losses), 1);
+  for (const [name, steps] of Object.entries(series)) console.log(`Подвоєні ставки, ${name}: ${steps.map(share).join(', ')}; програно 3 поспіль ${(100 * lost(steps.slice(0, 3))).toFixed(1)}%, 6 поспіль ${(100 * lost(steps)).toFixed(2)}%`);
+  const block = (name, rows) => `  ${name}: {\n${Object.entries(rows).map(([key, value]) => `    ${key}: ${JSON.stringify(value).replaceAll('"', '').replace('{', '{ ').replace('}', ' }').replaceAll(':', ': ').replaceAll(',', ', ')},`).join('\n')}\n  },`;
+  await save('src/knowledge/boomerang.js', `// How often the price of a real pair comes back after a candle too big for its chart, see src/analysis/boomerang.js. Made by cli/study.js.
+// rules, pairs: what the chance is put together from, in log-odds: the kind of the candle and the part of the day, how much
+// bigger than necessary it was, the pair. results, series: wins and losses between 08:00 and 20:45 UTC, for the texts;
+// series: of the first, second, … option of a row of doubled stakes, each on the next boomerang or on the same pair at once.
+export const BOOMERANG = {\n  from: ${from},\n  until: ${until},\n${block('rules', measured.rules)}\n${block('pairs', measured.pairs)}\n${block('results', results)}\n${block('series', series)}\n};\n`);
+}
+
+/** All candles of a minute of one pair, the oldest first. */
+async function joinRows(symbol, blocks) {
+  const parts = [];
+  for (const block of [...blocks].reverse()) if (existsSync(fileOf('m1', symbol, block))) parts.push(await readRows('m1', symbol, block));
+  const all = new Int32Array(parts.reduce((sum, { length }) => sum + length, 0));
+  parts.reduce((at, part) => { all.set(part, at); return at + part.length; }, 0);
+  return all;
 }
 
 /** Measures the minute before and the minute after every release of the calendar and tests the choice of the pair blindly. */

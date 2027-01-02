@@ -10,7 +10,7 @@ const ROLE = `Ти – другий аналітик «Торгового бот
 Ймовірності в даних уже пораховані на історії: не збільшуй їх. Якщо доказів немає, скажи про це прямо.
 
 ПРАВИЛА БОТА
-${Object.values(PRINCIPLES).map(({ name, text }) => `• ${name}. ${text.join(' ')}`).join('\n')}`;
+${Object.values(PRINCIPLES).map(({ name, text }) => `• ${name}. ${text.join(' ')}`).join('\n').replace(/\{(\d\d:\d\d)\}/g, '$1 UTC')}`;
 
 const OPINION = {
   type: 'object',

@@ -11,8 +11,10 @@ const DAY = 24 * 60 * MINUTE;
 
 /** Pairs paying less are only recorded: at 70% a signal has to win 58.8% of the time just to break even. */
 export const GOOD_PAYOUT = 70;
+/** Real currencies are worth more attention: several kinds of signals win there more often than that. */
+const REAL_PAYOUT = 50;
 
-const MAX_CURRENT = 90; // pairs refreshed every minute, the best payouts first; the rest of the limit is for the page
+const MAX_CURRENT = 90; // pairs refreshed every minute, real currencies first, then the best payouts; the rest of the limit is for the page
 const MAX_BACKGROUND = 100; // requests a minute for the record, on a connection that lives only as long as they last
 const FIRST_CANDLES = 300; // after the very first start every pair gets that many on all periods before anything deeper
 const FIRST_PAIRS = [10, 20]; // and these, the best payouts, before all others: the first ten can be analysed seconds after the start
@@ -41,8 +43,10 @@ export class Recorder {
   /** The urgent part of a minute: brings every pair worth trading up to this second. */
   async update() {
     await this.#feed.start();
-    const current = this.#feed.active().filter(asset => asset.payout >= GOOD_PAYOUT).slice(0, MAX_CURRENT).map(asset => asset.symbol);
-    const failed = await this.#feed.refreshAll(current);
+    const isReal = ({ otc, type }) => !otc && type === 'currency';
+    const good = this.#feed.active().filter(asset => asset.payout >= (isReal(asset) ? REAL_PAYOUT : GOOD_PAYOUT));
+    const current = [...good.filter(isReal), ...good.filter(asset => !isReal(asset))].slice(0, MAX_CURRENT);
+    const failed = await this.#feed.refreshAll(current.map(({ symbol }) => symbol));
     if (failed.length) this.#log(`Не оновилися: ${failed.join(', ')}`);
   }
 
