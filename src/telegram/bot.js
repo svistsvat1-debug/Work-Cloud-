@@ -14,6 +14,7 @@ const MINUTE = 60_000;
 const DAY = 86_400_000;
 const WORTH = 0.02; // a strong signal is offered from an average profit of 2% of the stake; less is not worth the risk
 const EVENTS = ['clock', 'news']; // kinds of signals whose minute is known in advance
+const ASKED = [[['🔁 Інший сигнал', 'signal'], ['📅 Розклад', 'plan']]]; // buttons of a signal that was asked for
 const AHEAD = [2 * MINUTE, 5.5 * MINUTE]; // they are announced that long before it: time to open the terminal
 const SOON = 20 * MINUTE; // an event so near is a better answer than a technical signal
 const SHORTLIST = 6; // technical candidates that Gemini chooses from
@@ -68,6 +69,7 @@ export class SignalBot {
   /** Called every minute after the quotes: results of closed signals, returns, new strong signals, the morning plan. */
   async minute() {
     await this.#quotesAreBack();
+    if (this.#owner) await this.#countDown();
     const settled = await this.#journal.settle();
     if (!this.#owner) return;
     await this.#admitAbsence();
@@ -140,6 +142,18 @@ export class SignalBot {
       told.push([signal, event, message]);
     }
     for (const one of told) await this.#addOpinion(...one);
+  }
+
+  /** A message about an event tells every minute anew how long is left, and once its moment has passed, that it is too late. */
+  async #countDown() {
+    const now = this.#now();
+    for (const signal of this.#journal.open()) {
+      const { message, opinion, asked, over } = signal.details;
+      if (!EVENTS.includes(signal.kind) || !message || over) continue;
+      if (say.isOver(signal, now)) this.#journal.note(signal.id, { over: true });
+      const text = say.signalText(signal, this.#asset(signal), { ...this.#settings, now, opinion });
+      await this.#telegram.edit(this.#owner.chat, message, text, asked ? ASKED : []).catch(error => this.#log(error.message));
+    }
   }
 
   /** Events that are worth a stake at the payouts of this minute and have not been announced yet, the nearest first. */
@@ -283,9 +297,9 @@ export class SignalBot {
         return await this.#telegram.edit(chat, message, 'Зараз жодна пара з потрібною виплатою не показує сетапу. Спробуй за кілька хвилин.', [[['🔁 Ще раз', 'signal'], ['📅 Розклад', 'plan']]]);
       }
       const { candidate, opinion } = found;
-      const signal = this.#writeDown(candidate, { message, ...(opinion ? { opinion } : {}) });
+      const signal = this.#writeDown(candidate, { message, asked: true, ...(opinion ? { opinion } : {}) });
       const next = candidate.kind === 'technical' ? this.#nextStrong()[0] : null;
-      const show = thought => this.#telegram.edit(chat, message, say.signalText(signal, candidate.asset, { ...this.#settings, now: this.#now(), opinion: thought, next }), [[['🔁 Інший сигнал', 'signal'], ['📅 Розклад', 'plan']]]);
+      const show = thought => this.#telegram.edit(chat, message, say.signalText(signal, candidate.asset, { ...this.#settings, now: this.#now(), opinion: thought, next }), ASKED);
       await show(opinion);
       if (!EVENTS.includes(candidate.kind)) chart = this.#showChart(chat, message, candidate);
       if (candidate.kind !== 'technical') {

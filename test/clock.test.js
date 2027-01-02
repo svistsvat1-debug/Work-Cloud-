@@ -111,8 +111,14 @@ test('про подію бот попереджає за п’ять хвили�
   assert.match(text, /2 хвилини<\/b>, до 14:12/);
   assert.match(text, /Щодня в будні о цій порі пара найчастіше йде вниз: так було 4\d\d з 602 разів, за останні 60 – 4\d з 60\. Банки фіксують курс\./);
   assert.match(text, /так само ходять: USDCHF ⬆️/);
+  const now = () => telegram.texts.find(said => said.includes('CHFJPY ⬇️ ВНИЗ')).split('\n')[1];
+  await run(EVENT - MINUTE + 5000);
+  assert.equal(now(), '⏰ Відкрий рівно о <b>14:10:00</b> – за 1 хвилину', 'відлік іде в тому самому повідомленні');
+  await run(EVENT + 5000);
+  assert.equal(now(), '⏰ Відкривай зараз, найпізніше о <b>14:10:15</b>', 'рух за годинником пробачає кілька секунд');
   await run(EVENT + 4 * MINUTE);
-  assert.equal(telegram.texts.filter(isSignal).length, 1, 'одна подія – один сигнал');
+  assert.equal(now(), '⌛️ Час входу, 14:10:00, минув. Тепер не відкривай.');
+  assert.equal(telegram.texts.filter(said => said.includes('🟢 <b>CHFJPY')).length, 1, 'одна подія – один сигнал');
   assert.match(telegram.last.text, /✅ Плюс – CHFJPY ⬇️/);
   assert.equal(bot.journal.stats('clock').wins, 1);
   telegram.write('📅 Розклад');
@@ -182,8 +188,12 @@ test('новина: угода вниз за хвилину до неї, уго�
   assert.match(before, /📰 О 14:12 вийде: рішення банку; звіт банку\.\nВ останню хвилину перед такими новинами.+: так було \d\d з \d\d разів\. Якщо натиснути на 5 секунд пізніше – \d\d з \d\d\./);
   assert.match(before, /постав 14:12:00/);
   assert.match(after, /🟢 <b>AUDCHF ⬆️ ВГОРУ<\/b>\n⏰ Відкрий рівно о <b>14:12:00<\/b> – за 6 хвилин/);
+  await run(NEWS_AT - MINUTE + 5000);
+  assert.deepEqual(telegram.texts.filter(text => /(EURCHF|AUDCHF) .. (ВНИЗ|ВГОРУ)/.test(text)).map(text => text.split('\n')[1]), [
+    '⌛️ Час входу, 14:11:00, минув. Тепер не відкривай.', '⏰ Відкрий рівно о <b>14:12:00</b> – за 1 хвилину',
+  ], 'біля новин важить кожна секунда');
   await run(NEWS_AT + 4 * MINUTE);
-  assert.equal(telegram.texts.filter(isSignal).length, 2);
+  assert.equal(telegram.texts.filter(text => text.startsWith('🟢 <b>')).length, 2);
   assert.deepEqual(telegram.texts.filter(text => text.startsWith('✅ Плюс')).map(text => text.slice(0, 20)), ['✅ Плюс – EURCHF ⬇️: ', '✅ Плюс – AUDCHF ⬆️: ']);
   assert.equal(bot.journal.stats('news').wins, 2);
   telegram.write('📊 Статистика');

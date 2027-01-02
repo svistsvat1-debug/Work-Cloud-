@@ -57,17 +57,28 @@ const OFTEN = { 1: 'щопонеділка', 2: 'щовівторка', 3: 'що
 const often = on => OFTEN[on] ?? 'щодня в будні';
 const capital = text => text[0].toUpperCase() + text.slice(1);
 
+const LATE_S = { clock: 15, news: 0 }; // how many seconds after its moment an event may still be opened
+export const isOver = ({ kind, t }, now) => now > t + LATE_S[kind] * 1000;
+
+/** When to open an event. The message is brought up to date once a minute, so it must stay true for the whole of it. */
+function opening({ kind, t }, zone, now) {
+  const at = clock(t, zone), minutes = Math.round((t - now) / MINUTE);
+  if (isOver({ kind, t }, now)) return `⌛️ Час входу, ${at}:00, минув. Тепер не відкривай.`;
+  if (now >= t) return `⏰ Відкривай зараз, найпізніше о <b>${at}:${LATE_S[kind]}</b>`;
+  return `⏰ Відкрий рівно о <b>${at}:00</b>${minutes ? ` – за ${minutes} ${plural(minutes, 'хвилину', 'хвилини', 'хвилин')}` : ''}`;
+}
+
 /**
  * The signal itself. `now`: when the text is read, which for an event is before the option opens;
  * `opinion`: what Gemini thinks, when it has answered; `next`: the nearest strong moment of Analyst.plan().
  */
 export function signalText(signal, asset, { zone, now = signal.t, opinion = null, next = null }) {
   const { kind, side, chance, closes, t, details } = signal;
-  const proven = kind !== 'technical', wait = Math.round((t - now) / MINUTE);
+  const proven = kind !== 'technical';
   const reason = { return: returnReason, news: newsReason, clock: clockReason, technical: technicalReason }[kind];
   const lines = [
     `${markOf(signal)} <b>${title(asset)} ${arrow(side)} ${word(side)}</b>`,
-    ...(kind === 'clock' || kind === 'news' ? [`⏰ Відкрий рівно о <b>${clock(t, zone)}:00</b>${wait > 0 ? ` – за ${wait} ${plural(wait, 'хвилину', 'хвилини', 'хвилин')}` : ''}`] : []),
+    ...(kind in LATE_S ? [opening(signal, zone, now)] : []),
     `⏱ <b>${duration((closes - t) / 1000)}</b>, до ${moment(closes, zone, now)}`,
     `💰 Виплата ${signal.payout}%, у нулі – від ${percent(breakEven(signal), 1)}`,
     proven ? `🎯 Ймовірність <b>${percent(chance)}</b>, у середньому ${signed(expectedValue(chance, signal.payout) * 100, 0)}% до ставки` : `🎲 Ймовірність ≈${percent(chance)}: доведеної переваги немає, лише для демо`,
