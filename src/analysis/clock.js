@@ -72,13 +72,13 @@ export async function movesAt(client, symbol, t, minutes, entries) {
 // How much the past is worth. Both rules fit their blind tests: what they promised is what came.
 
 const FRESH = 60; // trading days; the older ones only prove that the event is no accident
-const TRUST = 200; // as many fresh days would weigh as much as the whole past
+const TRUST = 200; // as many fresh days would weigh as much as the whole past; after years of proof a third of its days
 const DISCOUNT = 0.65; // the best of many minutes always looked better in the past than it turns out to be
 
 /** Chance of a daily event to work once more: the past with a discount, corrected by the fresh days. */
 export function chanceOf({ wins, losses, freshWins, freshLosses }) {
-  const past = 0.5 + DISCOUNT * (wins / (wins + losses) - 0.5);
-  return (past * TRUST + freshWins) / (TRUST + freshWins + freshLosses);
+  const days = wins + losses, past = 0.5 + DISCOUNT * (wins / days - 0.5), trust = Math.max(TRUST, days / 3);
+  return (past * trust + freshWins) / (trust + freshWins + freshLosses);
 }
 
 const LATEST = 30; // days of news: more of them would only hide a change

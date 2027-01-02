@@ -18,7 +18,8 @@ const demands = weekday => (weekday === EVERY_DAY ? DAILY : WEEKLY);
 
 /**
  * Events that the scan of two years cannot prove alone: they were found in it and then confirmed on the years before,
- * see docs/SIGNALS.md. The study only measures them anew. pairs: symbol -> side.
+ * see docs/SIGNALS.md. The study only measures them anew. pairs: symbol -> side, or for the weaker events
+ * [side, wins, losses from January 2021 until the candles of five seconds begin], counted on candles of a minute.
  */
 export const KNOWN = [
   {
@@ -28,6 +29,22 @@ export const KNOWN = [
   {
     zone: 'Asia/Tokyo', on: 'paydays', at: '09:55', minutes: 1, pairs: { CHFJPY: -1, EURJPY: -1, GBPJPY: -1, AUDJPY: -1, USDJPY: -1, CADJPY: -1 },
     note: 'О 9:55 за Токіо банки Японії встановлюють курс, за яким фірми платять за рахунками, і єна одразу дорожчає.',
+  },
+  {
+    zone: 'America/New_York', at: '07:35', minutes: 1, pairs: { EURUSD: [1, 626, 463], GBPCAD: [1, 630, 477], EURJPY: [1, 606, 501], GBPJPY: [1, 617, 500], USDCHF: [-1, 599, 485] },
+    note: 'Так із 2021 року, причина невідома.',
+  },
+  {
+    zone: 'America/New_York', at: '07:59', minutes: 5, pairs: { EURUSD: [1, 634, 420], EURJPY: [1, 599, 459], EURGBP: [1, 555, 482] },
+    note: 'Так із 2021 року, причина невідома.',
+  },
+  {
+    zone: 'Europe/Berlin', at: '16:55', minutes: 5, pairs: { AUDJPY: [1, 657, 471], GBPJPY: [1, 639, 481], EURJPY: [1, 644, 477], AUDUSD: [1, 632, 486], EURUSD: [1, 618, 500] },
+    note: 'О 17:00 за Франкфуртом рахують головний довідковий курс дня, і перед ним єна й долар трохи дешевшають.',
+  },
+  {
+    zone: 'America/New_York', at: '15:57', minutes: 3, pairs: { AUDJPY: [1, 436, 281], EURJPY: [1, 415, 301], GBPJPY: [1, 409, 308], USDJPY: [1, 379, 323] },
+    note: 'О 16:00 закривається біржа в Нью-Йорку, і перед цим єна трохи дешевшає.',
   },
 ];
 

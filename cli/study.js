@@ -187,13 +187,16 @@ async function studyClock() {
     zone: ZONES[zone], ...(weekday !== EVERY_DAY && { on: weekday }), at: timeOf(minute), minutes: length, pairs: Object.fromEntries(taking.map(({ symbol, side }) => [symbol, side])),
   }));
   const events = [];
-  for (const { pairs: sides, note: remark, ...event } of [...found, ...KNOWN]) {
+  for (const { pairs: wanted, note: remark, ...event } of [...found, ...KNOWN]) {
     const days = timesOf(event, Math.max(from, S5_BEGIN), until);
-    const measured = await measureMoves(Object.entries(sides).flatMap(([symbol, side]) => days.map(t => ({ symbol, side, t, minutes: event.minutes, entries: ENTRIES.clock }))));
+    const sides = Object.entries(wanted).map(([symbol, known]) => [symbol, ...[known].flat()]);
+    const measured = await measureMoves(sides.flatMap(([symbol, side]) => days.map(t => ({ symbol, side, t, minutes: event.minutes, entries: ENTRIES.clock }))));
     const results = Map.groupBy(measured.filter(({ moves: [move] }) => move), ({ symbol }) => symbol);
     const share = list => [1, -1].map(sign => list.filter(result => result === sign).length);
-    const rows = Object.entries(sides).filter(([symbol]) => results.get(symbol)?.at(-1).t > until - STILL).map(([symbol, side]) => {
-      const all = results.get(symbol).map(({ moves: [move] }) => move * side), [wins, losses] = share(all), [freshWins, freshLosses] = share(all.slice(-60));
+    const rows = sides.filter(([symbol]) => results.get(symbol)?.at(-1).t > until - STILL).map(([symbol, side, olderWins = 0, olderLosses = 0]) => {
+      const all = results.get(symbol).map(({ moves: [move] }) => move * side), [ownWins, ownLosses] = share(all), [freshWins, freshLosses] = share(all.slice(-60));
+      const [wins, losses] = [olderWins + ownWins, olderLosses + ownLosses];
+      if (olderWins) console.log(`  ${symbol}: до травня 2025 ${olderWins}:${olderLosses}, відтоді з входом на 5 секунд пізніше ${ownWins}:${ownLosses}`);
       return { symbol, row: [side, wins, losses, freshWins, freshLosses], chance: chanceOf({ wins, losses, freshWins, freshLosses }) };
     }).filter(({ chance }) => chance > 0.52).sort((a, b) => b.chance - a.chance); // less does not pay at any payout
     console.log(`${DAYS[event.on ?? EVERY_DAY]}, ${event.zone} ${event.at}, ${event.minutes} хв: ${rows.map(({ symbol, row, chance: c }) => `${symbol} ${row[0] > 0 ? 'вгору' : 'вниз'} ${row[1]}:${row[2]} (${(100 * c).toFixed(0)}%)`).join(', ')}`);
@@ -204,7 +207,7 @@ async function studyClock() {
   await save('src/knowledge/clock.js', `// Minutes at which real pairs keep going the same way, see src/analysis/clock.js. Made by cli/study.js; the notes are written by hand.
 // on: a weekday, 1 is Monday, or the 'paydays' of Japan, see calendar.js; without it the event comes on every trading day.
 // pairs: symbol -> [side, wins, losses on all such days since May 2025, wins, losses on the last 60 of them], for an option
-// opened five seconds late.
+// opened five seconds late. The weaker events, see KNOWN in cli/clocks.js, count all days since 2021.
 export const CLOCK = {\n  until: ${until},\n  events: [\n${lines.join('\n')}\n  ],\n};\n`);
 }
 
