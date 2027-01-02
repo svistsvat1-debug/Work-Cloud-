@@ -1,6 +1,6 @@
 // Reading the bare price: second entries, false breaks, trend lines, and the trading range as Wyckoff saw it.
 
-import { body, both, lineAt, rejects, swingsOf } from '../chart.js';
+import { body, both, colour, lineAt, rejects, swingsOf } from '../chart.js';
 
 export const PRICE_ACTION = [
   {
@@ -82,6 +82,88 @@ export const PRICE_ACTION = [
         const { lows: [b, a] } = at(i);
         return a && a.price < b.price && i - b.at >= 5 && rejects(x, i, lineAt(a, b, i), 0.15 * x.atr[i]) === 1;
       };
+    }),
+  },
+  {
+    // The rule of four: a line along three falling highs is broken by a close, the fourth touch of it.
+    id: 'trendlineThree', family: 'priceaction', find: both(1, x => {
+      const at = swingsOf(x);
+      let used = null;
+      return i => {
+        const { highs: [c, b, a] } = at(i);
+        if (!a || c === used || !(a.price > b.price && b.price > c.price) || Math.abs(b.price - lineAt(a, c, b.at)) > 0.5 * x.atr[i]) return false;
+        const out = x.c[i] > lineAt(a, c, i) && x.c[i - 1] <= lineAt(a, c, i - 1);
+        if (out) used = c;
+        return out;
+      };
+    }),
+  },
+  {
+    // The simplest reading of structure: in a rise one more swing low has turned out higher than the last one.
+    id: 'higherLow', family: 'priceaction', find: both(1, x => {
+      const at = swingsOf(x);
+      return i => { const { lows: [b, a], fresh } = at(i); return fresh < 0 && a && b.price > a.price && x.structure.trend[i] > 0; };
+    }),
+  },
+  {
+    // Wammie of "Naked Forex": two lows at least six candles apart, the second one a little higher, and a close above the candle that made it.
+    id: 'wammie', family: 'priceaction', find: both(1, x => {
+      const at = swingsOf(x);
+      let used = null;
+      return i => {
+        const { lows: [b, a] } = at(i);
+        if (!a || b === used || b.at - a.at < 6 || i - b.at > 10 || b.price <= a.price || b.price > a.price + x.atr[i] || x.c[i] <= x.h[b.at]) return false;
+        used = b;
+        return true;
+      };
+    }),
+  },
+  {
+    // Ross hook: after a turn of the structure the price stops for the first time, and then it closes beyond the place where it stopped.
+    id: 'rossHook', family: 'priceaction', find: both(2, x => {
+      const { choch, legs } = x.structure, levels = new Map(legs.map(({ to, level }) => [to, level]));
+      let level = NaN, top = -Infinity, hook = NaN, at = -Infinity;
+      return i => {
+        if (choch[i] > 0) { [level, top, hook, at] = [levels.get(i), x.h[i], NaN, i]; return false; }
+        if (Number.isNaN(level)) return false;
+        if (x.c[i] < level || i - at > 30) { level = NaN; return false; }
+        if (Number.isNaN(hook)) { if (x.h[i] < top) hook = top; top = Math.max(top, x.h[i]); return false; }
+        const go = x.c[i] > hook;
+        if (go) level = NaN;
+        return go;
+      };
+    }),
+  },
+  // Al Brooks on the average of 20
+  {
+    // Twenty gap bars: for twenty candles and more the price has not come down to the average. The first touch is bought.
+    id: 'gapBars', family: 'priceaction', find: both(42, x => {
+      const line = x.ema(20);
+      let apart = 0;
+      return i => {
+        const was = apart;
+        apart = x.l[i] > line[i] ? apart + 1 : 0;
+        return was >= 20 && !apart && x.c[i] > line[i] - 0.5 * x.atr[i];
+      };
+    }),
+  },
+  {
+    // Moving average gap bar: a strong rise, and the first candle in forty that lies below the average as a whole. The top is usually tested again.
+    id: 'averageGapBar', family: 'priceaction', find: both(62, x => {
+      const line = x.ema(20);
+      let since = 0;
+      return i => {
+        const was = since, below = x.h[i] < line[i];
+        since = below ? 0 : since + 1;
+        return below && was >= 40 && line[i] > line[i - 20] + x.atr[i];
+      };
+    }),
+  },
+  {
+    // Micro double bottom: in a rise two candles side by side stop at the same low, and the next one closes above both.
+    id: 'microDouble', family: 'priceaction', find: both(52, x => {
+      const slow = x.ema(50);
+      return i => x.c[i] > slow[i] && colour(x, i - 2) < 0 && Math.abs(x.l[i - 1] - x.l[i - 2]) < 0.05 * x.atr[i] && x.c[i] > Math.max(x.h[i - 1], x.h[i - 2]);
     }),
   },
   // Wyckoff: a flat range, its false edges and the way out of it

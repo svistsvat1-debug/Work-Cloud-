@@ -27,8 +27,8 @@ export class Chart {
   get ichimoku() { return this.#ichimoku ??= ichimoku(this); }
   get middle() { return this.#middle ??= this.h.map((v, i) => (v + this.l[i]) / 2); }
   get structure() { return this.#structure ??= readStructure(this, SWING); }
-  get gaps() { return this.#gaps ??= firstReturns(this, findGaps(this, this.atr), 100); }
-  get blocks() { return this.#blocks ??= firstReturns(this, findOrderBlocks(this, this.structure.legs, this.atr), 200); }
+  get gaps() { return this.#gaps ??= followed(this, findGaps(this, this.atr), 100); }
+  get blocks() { return this.#blocks ??= followed(this, findOrderBlocks(this, this.structure.legs, this.atr), 200); }
   get levels() { return this.#levels ??= readLevels(this); }
   get days() { return this.#days ??= readDays(this); }
   get newYork() { return this.#newYork ??= newYorkTime(this); }
@@ -47,6 +47,9 @@ export class Chart {
     return this.#lines.get(key);
   }
 }
+
+/** Price zones together with what happened when the price came back to them, see firstReturns(). */
+const followed = (x, zones, maxAge) => ({ zones, ...firstReturns(x, zones, maxAge) });
 
 /** Calls `rule(i)` for every candle from `first` on. */
 export function each(chart, first, rule) {
@@ -188,19 +191,19 @@ export function strongestLevels({ n, c, atr: range, structure: { swings } }) {
 }
 
 /**
- * The days of the broker, for every candle: `high`, `low`, `close` of the previous one, `open`, `top` and `bottom` of
+ * The days of the broker, for every candle: `high`, `low`, `close` and `begin`, the open, of the previous one, `open`, `top` and `bottom` of
  * today so far, and `range`, how far the price went on average in the last days; NaN where the candles do not reach back.
  * `start`: the candle with which today began, 0 when it is not on the chart.
  */
 function readDays({ n, t, o, h, l, c }) {
   const empty = () => new Float64Array(n).fill(NaN);
-  const days = { high: empty(), low: empty(), close: empty(), open: empty(), top: empty(), bottom: empty(), range: empty(), start: new Int32Array(n) };
+  const days = { high: empty(), low: empty(), close: empty(), begin: empty(), open: empty(), top: empty(), bottom: empty(), range: empty(), start: new Int32Array(n) };
   let day = null, start = 0, top = NaN, bottom = NaN, whole = false, previous = null, ranges = [];
   for (let i = 0; i < n; i++) {
     const today = Math.floor((t[i] + SERVER_SHIFT) / DAY);
     if (today !== day) {
       if (day !== null && whole) {
-        previous = { top, bottom, last: c[i - 1] };
+        previous = { top, bottom, last: c[i - 1], first: o[start] };
         ranges = [...ranges, top - bottom].slice(-RANGE_DAYS);
       }
       whole = day !== null; // the first day in the series may have begun earlier
@@ -211,7 +214,7 @@ function readDays({ n, t, o, h, l, c }) {
       bottom = Math.min(bottom, l[i]);
     }
     if (whole) [days.start[i], days.open[i], days.top[i], days.bottom[i]] = [start, o[start], top, bottom];
-    if (previous) [days.high[i], days.low[i], days.close[i], days.range[i]] = [previous.top, previous.bottom, previous.last, ranges.reduce((sum, x) => sum + x, 0) / ranges.length];
+    if (previous) [days.high[i], days.low[i], days.close[i], days.begin[i], days.range[i]] = [previous.top, previous.bottom, previous.last, previous.first, ranges.reduce((sum, x) => sum + x, 0) / ranges.length];
   }
   return days;
 }

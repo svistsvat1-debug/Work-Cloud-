@@ -3,7 +3,8 @@
 
 import { lostRows } from '../analysis/boomerang.js';
 import { BOOMERANG } from './boomerang.js';
-import { SETUP_RULES, SOURCES } from './rules.js';
+import { SETUP_RULES } from './rules.js';
+import { SOURCES } from './sources.js';
 
 const principle = (name, text, ...sources) => ({ name, text, sources });
 

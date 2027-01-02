@@ -2,11 +2,8 @@
 // Where an indicator divides by the price, a plain difference is used: over a few candles it is the same thing.
 
 import { both, crosses, each, over, rejects, sign } from '../chart.js';
-import { atr, awesome, cci, ema, extreme, rsi, sma, trailing, trueRange, wma } from '../series.js';
+import { atr, awesome, cci, change, ema, extreme, known, rsi, sma, trailing, trueRange, wma } from '../series.js';
 
-/** Indicators begin with candles they know nothing about; averages must not see those. */
-const known = (line, otherwise = 0) => line.map(v => (Number.isNaN(v) ? otherwise : v));
-const change = (c, candles = 1) => c.map((v, i) => (i < candles ? 0 : v - c[i - candles]));
 /** An indicator that has just changed its side. */
 const flips = side => i => side[i] > 0 && side[i - 1] < 0;
 

@@ -26,7 +26,8 @@ export function findSwings({ n, h, l }, strength) {
  *  - sweep: a wick beyond the last swing and a close back behind it, the stops there have been taken.
  *
  * Arrays per candle: `trend` and the events `bos`, `choch`, `sweep` (1 up, -1 down, 0 nothing), and the last swing
- * levels `high` and `low`. `legs` are the impulses that ended in a break: { side, from, to, known }.
+ * levels `high` and `low`. `legs` are the impulses that ended in a break: { side, from, to, known, level, broken }, where
+ * `broken` is the candle of the swing at `level` that has been broken.
  */
 export function readStructure(s, strength) {
   const { n, h, l, c } = s;
@@ -45,7 +46,7 @@ export function readStructure(s, strength) {
         swing.used = true;
         (now === -side ? choch : bos)[i] = side;
         now = side;
-        legs.push({ side, from: turningPoint(side > 0 ? l : h, swing.at, i, side), to: i, known: i, level: swing.price });
+        legs.push({ side, from: turningPoint(side > 0 ? l : h, swing.at, i, side), to: i, known: i, level: swing.price, broken: swing.at });
       } else if (side * ((side > 0 ? h[i] : l[i]) - swing.price) > 0) {
         swing.used = true;
         sweep[i] = -side;
@@ -68,11 +69,11 @@ function turningPoint(x, from, to, side) {
 /**
  * Follows price zones until the price comes back to them.
  * `hold` marks the first return that closes inside or in front of the zone, in the direction of the zone;
- * `fail` marks a close right through it, in the opposite direction.
+ * `fail` marks a close right through it, in the opposite direction; `failed` are those zones turned over, for their own returns.
  * @param {{ side: 1 | -1, bottom: number, top: number, known: number }[]} zones ordered by `known`
  */
 export function firstReturns({ n, h, l, c }, zones, maxAge) {
-  const hold = new Int8Array(n), fail = new Int8Array(n);
+  const hold = new Int8Array(n), fail = new Int8Array(n), failed = [];
   let open = [];
   for (let i = 0, next = 0; i < n; i++) {
     if (open.length) {
@@ -80,13 +81,13 @@ export function firstReturns({ n, h, l, c }, zones, maxAge) {
         if (i - zone.known > maxAge) return false;
         if (zone.side > 0 ? l[i] > zone.top : h[i] < zone.bottom) return true;
         const through = zone.side > 0 ? c[i] < zone.bottom : c[i] > zone.top;
-        if (through) fail[i] = -zone.side; else hold[i] = zone.side;
+        if (through) { fail[i] = -zone.side; failed.push({ side: -zone.side, bottom: zone.bottom, top: zone.top, known: i }); } else hold[i] = zone.side;
         return false;
       });
     }
     for (; next < zones.length && zones[next].known <= i; next++) open.push(zones[next]);
   }
-  return { hold, fail };
+  return { hold, fail, failed };
 }
 
 /** Fair value gaps: three candles where the first and the third do not touch, so the price skipped a part of the way. */

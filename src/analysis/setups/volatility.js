@@ -1,7 +1,7 @@
 // Calm and storm: narrow ranges that end in a jump, bands that squeeze and open, days that have gone their usual way.
 
 import { both, crosses, each, sign, swingsOf } from '../chart.js';
-import { ema, extreme, trueRange } from '../series.js';
+import { atr, ema, extreme, known, trueRange } from '../series.js';
 
 export const VOLATILITY = [
   {
@@ -92,7 +92,58 @@ export const VOLATILITY = [
       return i => x.c[i] <= level(i) && bottom[i - 1] > level(i);
     }),
   },
+  {
+    // Crabel: two candles together took less room than any two of the last twenty, and now the price closes above both.
+    id: 'twoBarNr', family: 'volatility', find: both(24, x => {
+      const size = i => Math.max(x.h[i], x.h[i - 1]) - Math.min(x.l[i], x.l[i - 1]);
+      return i => {
+        if (x.c[i] <= Math.max(x.h[i - 1], x.h[i - 2])) return false;
+        for (let k = 2; k <= 20; k++) if (size(i - k) <= size(i - 1)) return false;
+        return true;
+      };
+    }),
+  },
+  {
+    // The bulge: the bands were wider than in all of the last 125 candles and begin to narrow. The fall that opened them is over.
+    id: 'bulge', family: 'volatility', find: both(146, x => {
+      const { mean, deviation } = x.bands, widest = extreme(known(deviation), 125, 1);
+      return i => deviation[i - 1] === widest[i - 1] && deviation[i] < deviation[i - 1] && x.c[i] < mean[i];
+    }),
+  },
+  {
+    // Kathy Lien's double bands: trends live between one and two deviations. Two closes were below that zone, and this one is in it.
+    id: 'doubleBands', family: 'volatility', find: both(24, x => {
+      const { mean, deviation } = x.bands, over = i => x.c[i] - mean[i] - deviation[i];
+      return i => over(i) > 0 && over(i) < deviation[i] && over(i - 1) < 0 && over(i - 2) < 0;
+    }),
+  },
+  {
+    // STARC bands: two ranges of 15 candles around the average of 6. The low went through the lower one, and the close is back above it.
+    id: 'starc', family: 'volatility', find: both(22, x => {
+      const line = x.sma(6), range = atr(x, 15), edge = i => line[i] - 2 * range[i];
+      return i => x.l[i] < edge(i) && x.c[i] > edge(i) && x.l[i - 1] >= edge(i - 1);
+    }),
+  },
+  {
+    // Cooper's expansion breakout: a new high of sixty candles on the widest candle of ten.
+    id: 'expansionBreak', family: 'volatility', find: both(62, x => {
+      const top = x.top(60), wide = widestOf(x);
+      return i => x.h[i] === top[i] && wide(i) && x.c[i] > (x.h[i] + x.l[i]) / 2;
+    }),
+  },
+  {
+    // The widest candle of ten leaves the average of 50 upwards.
+    id: 'fiftyExpansion', family: 'volatility', find: both(62, x => {
+      const line = x.ema(50), wide = widestOf(x);
+      return i => wide(i) && x.l[i] < line[i] + 0.2 * x.atr[i] && x.c[i] > line[i] + 0.5 * x.atr[i] && x.c[i] > x.o[i] && x.c[i - 1] < line[i] + 0.5 * x.atr[i];
+    }),
+  },
 ];
+
+/** Whether a candle is wider than each of the nine before it. */
+function widestOf({ h, l }) {
+  return i => { for (let k = 1; k < 10; k++) if (h[i - k] - l[i - k] >= h[i] - l[i]) return false; return true; };
+}
 
 /** Whether the Bollinger bands (20, 2) lie inside the channel of Keltner (20, 1.5 ranges). */
 function squeezed(x) {

@@ -16,14 +16,14 @@ export const MOVES = {
 
 const BY_FAMILY = {
   smc: 'turn', levels: 'turn', fibonacci: 'turn', candles: 'turn', priceaction: 'turn', trend: 'trend', sessions: 'trend',
-  oscillators: 'back', volatility: 'burst', youtube: 'burst', figures: 'figure', harmonic: 'figure', wyckoff: 'figure',
+  oscillators: 'back', volatility: 'burst', youtube: 'burst', counting: 'burst', figures: 'figure', harmonic: 'figure', wyckoff: 'figure',
 };
 /** Setups that move in another way than the rest of their family. */
 const BY_SETUP = Object.fromEntries(Object.entries({
-  burst: 'levelBreak yesterdayBreak camarillaBreak fractalBreak momentumPinball impulse soldiers marubozu insideBar lineStrike fakey strength londonBreak cpr impulseMacd',
-  turn: 'ema200Bounce kijunBounce dayAverage rsiFailure divergence macdDivergence aoTwinPeaks tdNine tdThirteen squeezeFake quasimodo asiaSweep silverBullet ytLevelStochastic acceleration osma halfTrend renko threeLineBreak massIndex',
-  back: 'fibTarget threeDown doubleSevens regressionChannel dayRange streak recordSessions ytEnvelopes ytBandsRsi ytBandsCci ytKeltner ytKeltnerRsi nadarayaWatson',
-  trend: 'bos choch sweepChoch discount hiddenDivergence rsiRange rsi50 aoZero aoSaucer anti bandWalk bandMiddle threeMethods highTwo trendlineBreak lastSupport qqe tsi kst rvi zeroReject momentum coppock',
+  burst: 'levelBreak yesterdayBreak camarillaBreak fractalBreak momentumPinball impulse soldiers marubozu insideBar lineStrike fakey strength londonBreak cpr impulseMacd roundBreak displacement reclaimedBlock pennant threeBarPlay dojiBreak insideDouble insideOutside strat212 strat312 expansionBreak rossHook',
+  turn: 'ema200Bounce kijunBounce dayAverage rsiFailure divergence macdDivergence aoTwinPeaks tdNine tdThirteen squeezeFake quasimodo asiaSweep silverBullet ytLevelStochastic acceleration osma halfTrend renko threeLineBreak massIndex lastHour sweepCisd londonSweep macroSweep midnightOpen tenOpen londonClose definingRange bulge hookExtreme vTurn channelEdge elliottFifth',
+  back: 'fibTarget threeDown doubleSevens regressionChannel dayRange streak recordSessions ytEnvelopes ytBandsRsi ytBandsCci ytKeltner ytKeltnerRsi nadarayaWatson fib127 fib261 voidFill candleRange rangeBands starc',
+  trend: 'bos choch sweepChoch discount hiddenDivergence rsiRange rsi50 aoZero aoSaucer anti bandWalk bandMiddle threeMethods highTwo trendlineBreak lastSupport qqe tsi kst rvi zeroReject momentum coppock higherLow trendlineThree gapBars averageGapBar microDouble thrusting elliottFourth contraction forecast qstick dpo prettyGood stochasticPop gbHundred doubleBands fiftyExpansion',
   figure: 'wBottom threePushes',
 }).flatMap(([move, ids]) => ids.split(' ').map(id => [id, move])));
 

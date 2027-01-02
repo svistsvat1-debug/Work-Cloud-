@@ -10,6 +10,11 @@ export function toSeries(candles) {
   return s;
 }
 
+/** Indicators begin with candles they know nothing about; averages must not see those. */
+export const known = (line, otherwise = 0) => line.map(v => (Number.isNaN(v) ? otherwise : v));
+/** How far the price has gone in so many candles. */
+export const change = (c, candles = 1) => c.map((v, i) => (i < candles ? 0 : v - c[i - candles]));
+
 export function ema(x, period, from = 0) {
   const out = new Float64Array(x.length).fill(NaN);
   const k = 2 / (period + 1);

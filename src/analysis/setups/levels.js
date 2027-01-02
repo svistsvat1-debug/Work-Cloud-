@@ -1,6 +1,9 @@
-// Prices that the market remembers: support and resistance, round numbers, yesterday, pivots, shares of the last impulse.
+// Prices that the market remembers: support and resistance, round numbers, yesterday and last week, pivots, forks.
 
-import { both, crosses, each, rejects, retracement, withSwings } from '../chart.js';
+import { both, crosses, each, rejects, turnsOf } from '../chart.js';
+
+const HOUR = 3_600_000, WEEK = 7 * 24 * HOUR;
+const WEEK_BEGINS = (3 * 24 + 22) * HOUR; // Sunday 22:00 UTC, counted from the first Thursday of 1970
 
 export const LEVELS = [
   { id: 'levelBounce', family: 'levels', find: x => x.levels.bounce },
@@ -8,10 +11,24 @@ export const LEVELS = [
   { id: 'levelRetest', family: 'levels', find: x => x.levels.retest },
   {
     id: 'roundNumber', family: 'levels', find: x => each(x, 30, i => {
-      const reach = 40 * x.atr[i];
-      const power = 10 ** Math.floor(Math.log10(reach));
-      const step = reach >= 5 * power ? 5 * power : power;
+      const step = roundStep(x, i);
       return rejects(x, i, Math.round((x.c[i] > x.c[i - 1] ? x.h[i] : x.l[i]) / step) * step, 0.1 * x.atr[i]);
+    }),
+  },
+  {
+    // Stops stand right behind round numbers, so a close beyond one of them sets them off.
+    id: 'roundBreak', family: 'levels', find: both(30, x => i => {
+      const step = roundStep(x, i), level = Math.floor(x.c[i] / step) * step;
+      return crosses(x, i, level, 1) && x.c[i] > level + 0.1 * x.atr[i] && x.c[i - 5] < level;
+    }),
+  },
+  {
+    // The Quarters Theory of Ilian Yotov: between two round thousands the price of a currency goes by quarters, 250 points
+    // each, and inside them by steps of 25. Steps that are no larger than a few candles say nothing.
+    id: 'quarters', family: 'levels', find: x => each(x, 30, i => {
+      const price = x.c[i] > x.c[i - 1] ? x.h[i] : x.l[i], point = 10 ** (Math.floor(Math.log10(Math.abs(price))) - 4);
+      const step = (25 * point > 8 * x.atr[i] ? 25 : 250) * point;
+      return rejects(x, i, Math.round(price / step) * step, 0.1 * x.atr[i]);
     }),
   },
   { id: 'yesterday', family: 'levels', find: x => each(x, 30, i => rejects(x, i, x.days.high[i], 0.2 * x.atr[i]) || rejects(x, i, x.days.low[i], 0.2 * x.atr[i])) },
@@ -49,17 +66,74 @@ export const LEVELS = [
       return i => i - at[i - 2] >= 5 && x.l[i - 1] < x.l[at[i - 2]] && x.c[i - 1] <= x.l[at[i - 2]] && x.c[i] > x.l[at[i - 2]];
     }),
   },
-  // Fibonacci
-  { id: 'fib38', family: 'fibonacci', find: x => retracement(x, 0.382) },
-  { id: 'fib50', family: 'fibonacci', find: x => retracement(x, 0.5) },
-  { id: 'fib62', family: 'fibonacci', find: x => retracement(x, 0.618) },
-  { id: 'fib79', family: 'fibonacci', find: x => retracement(x, 0.786) },
+  // Other pivots: each school weighs yesterday in its own way
   {
-    id: 'fibTarget', family: 'fibonacci', find: x => withSwings(x, (i, highs, lows) => {
-      // The third leg has grown to 161.8% of the first one: the move is usually considered complete.
-      const end = (near, far, side) => near.length > 1 && far.length > 0 && far[0].at > near[1].at && far[0].at < near[0].at
-        && crosses(x, i, near[0].price + 1.618 * (far[0].price - near[1].price), side);
-      return end(lows, highs, 1) ? -1 : end(highs, lows, -1) ? 1 : 0;
+    id: 'woodiePivot', family: 'levels', find: both(30, x => i => {
+      const { high, low, close } = x.days, pivot = (high[i] + low[i] + 2 * close[i]) / 4;
+      return [pivot, 2 * pivot - high[i], 2 * pivot - low[i]].some(level => rejects(x, i, level, 0.15 * x.atr[i]) === 1);
+    }),
+  },
+  {
+    // DeMark weighs the side on which yesterday closed twice, and from that gets one line above the price and one below.
+    id: 'demarkPivot', family: 'levels', find: both(30, x => i => {
+      const { high, low, close, begin } = x.days;
+      const sum = high[i] + low[i] + close[i] + (close[i] > begin[i] ? high[i] : close[i] < begin[i] ? low[i] : close[i]);
+      return [sum / 2 - high[i], sum / 2 - low[i]].some(level => rejects(x, i, level, 0.15 * x.atr[i]) === 1);
+    }),
+  },
+  {
+    // The far pivots S2 and S3: the day has already gone further than usual.
+    id: 'pivotFar', family: 'levels', find: both(30, x => i => {
+      const { high, low, close } = x.days, pivot = (high[i] + low[i] + close[i]) / 3;
+      return [pivot - high[i] + low[i], low[i] - 2 * (high[i] - pivot)].some(level => rejects(x, i, level, 0.2 * x.atr[i]) === 1);
+    }),
+  },
+  { id: 'dayHalf', family: 'levels', find: x => each(x, 30, i => rejects(x, i, (x.days.high[i] + x.days.low[i]) / 2, 0.15 * x.atr[i])) },
+  {
+    id: 'lastWeek', family: 'levels', find: both(30, x => {
+      const week = partsOf(x, WEEK, WEEK_BEGINS);
+      return i => { const { last } = week(i); return last !== null && [last.low, last.high].some(level => rejects(x, i, level, 0.2 * x.atr[i]) === 1); };
+    }),
+  },
+  {
+    id: 'weekOpen', family: 'levels', find: both(30, x => {
+      const week = partsOf(x, WEEK, WEEK_BEGINS);
+      return i => { const { now } = week(i); return now.whole && rejects(x, i, now.open, 0.15 * x.atr[i]) === 1; };
+    }),
+  },
+  {
+    // The stops under the low of the last hour are taken, and the price closes back above it. Charts of an hour and longer have nothing to say here.
+    id: 'lastHour', family: 'levels', find: both(30, x => {
+      const hour = partsOf(x, HOUR, 0);
+      let done = null;
+      return i => {
+        const { last, now } = hour(i);
+        if (!last || last.count < 4 || now === done) return false;
+        const swept = x.l[i] < last.low && x.c[i] > last.low;
+        if (swept || x.c[i] < last.low) done = now;
+        return swept;
+      };
+    }),
+  },
+  // Andrews' pitchfork on the last three turns of the chart
+  {
+    // Its lower edge holds the price: the line through the last low, parallel to the middle one.
+    id: 'pitchfork', family: 'levels', find: both(1, x => {
+      const at = turnsOf(x);
+      return i => {
+        const { points: [c, b, a] } = at(i);
+        return a && c.side < 0 && i - c.at <= 100 && rejects(x, i, c.price + slopeOf(a, b, c) * (i - c.at), 0.2 * x.atr[i]) === 1;
+      };
+    }),
+  },
+  {
+    // A falling fork: the price has come down to its middle line, where it is drawn, and turns there.
+    id: 'medianLine', family: 'levels', find: both(1, x => {
+      const at = turnsOf(x);
+      return i => {
+        const { points: [c, b, a] } = at(i);
+        return a && c.side > 0 && i - c.at <= 100 && rejects(x, i, a.price + slopeOf(a, b, c) * (i - a.at), 0.2 * x.atr[i]) === 1;
+      };
     }),
   },
 ];
@@ -77,4 +151,34 @@ function lowestAt({ n, l }, period) {
     out[i] = best;
   }
   return out;
+}
+
+/** Distance between round numbers: 1 or 5 and zeros, as large as the price can go in some forty candles. */
+function roundStep(x, i) {
+  const reach = 40 * x.atr[i], power = 10 ** Math.floor(Math.log10(reach));
+  return reach >= 5 * power ? 5 * power : power;
+}
+
+/** The middle line of a pitchfork goes from the oldest of three turns to the point halfway between the other two. */
+const slopeOf = (a, b, c) => ((b.price + c.price) / 2 - a.price) / ((b.at + c.at) / 2 - a.at);
+
+/**
+ * Hours or weeks: { now, last }, each { open, high, low, count }, `last` is null until the chart shows a whole one, and
+ * `now.whole` says that its beginning is on the chart. Ask candle by candle.
+ */
+function partsOf({ t, o, h, l }, length, begins) {
+  const parts = { now: null, last: null };
+  let number = null;
+  return i => {
+    const today = Math.floor((t[i] - begins) / length);
+    if (today !== number) {
+      parts.last = parts.now?.whole ? parts.now : null;
+      parts.now = { open: o[i], high: h[i], low: l[i], count: 0, whole: number !== null };
+      number = today;
+    }
+    parts.now.high = Math.max(parts.now.high, h[i]);
+    parts.now.low = Math.min(parts.now.low, l[i]);
+    parts.now.count++;
+    return parts;
+  };
 }

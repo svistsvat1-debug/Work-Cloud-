@@ -1,6 +1,7 @@
-// Figures that the swings of a chart draw, the harmonic ones among them.
+// Figures that the swings of a chart draw.
 
-import { both, crosses, each, lineAt, sign, swingsOf, turnsOf, withSwings } from '../chart.js';
+import { both, crosses, each, lineAt, rejects, sign, swingsOf, turnsOf, withSwings } from '../chart.js';
+import { regression } from '../series.js';
 
 export const FIGURES = [
   {
@@ -151,62 +152,163 @@ export const FIGURES = [
       };
     }),
   },
-  // Harmonic figures: X-A-B-C and the place where D completes them, all in shares of the other legs, a little wider than in the books
-  { id: 'gartley', family: 'harmonic', find: harmonic({ b: [0.55, 0.69], c: [0.35, 0.92], d: 0.786, cd: [1.1, 1.9] }) },
-  { id: 'bat', family: 'harmonic', find: harmonic({ b: [0.34, 0.55], c: [0.35, 0.92], d: 0.886, cd: [1.5, 2.8] }) },
-  { id: 'butterfly', family: 'harmonic', find: harmonic({ b: [0.71, 0.86], c: [0.35, 0.92], d: 1.27, cd: [1.5, 2.8] }) },
-  { id: 'crab', family: 'harmonic', find: harmonic({ b: [0.34, 0.69], c: [0.35, 0.92], d: 1.618, cd: [2.1, 4] }) },
   {
-    // Cypher: C goes beyond A, and D is 78.6% of the whole way from X to C.
-    id: 'cypher', family: 'harmonic', find: both(1, x => completed(x, ([c, b, a, start]) => {
-      const leg = a.price - start.price, deep = (a.price - b.price) / leg, far = (c.price - start.price) / leg;
-      return deep > 0.35 && deep < 0.65 && far > 1.13 && far < 1.5 ? c.price - 0.786 * (c.price - start.price) : null;
-    })),
+    // Megaphone: each high is higher and each low lower than the last. The line through the lows holds the price.
+    id: 'broadening', family: 'figures', find: both(1, x => {
+      const at = swingsOf(x);
+      return i => {
+        const { highs: [b, a], lows: [d, c] } = at(i);
+        return a && c && b.price > a.price && d.price < c.price && b.price - d.price > 2 * x.atr[i] && rejects(x, i, lineAt(c, d, i), 0.2 * x.atr[i]) === 1;
+      };
+    }),
   },
   {
-    // AB = CD: after a fall and a pullback of 61.8-78.6% the second fall gets as long as the first one.
-    id: 'abcd', family: 'harmonic', find: both(1, x => completed(x, ([c, b, a]) => {
-      const leg = a.price - b.price, back = (c.price - b.price) / leg;
-      return back > 0.55 && back < 0.84 && leg > 1.5 * x.atr[b.known] ? c.price - leg : null;
-    })),
+    // Diamond: the swings grow and then shrink again, and the price closes above the line through the last two highs.
+    id: 'diamond', family: 'figures', find: both(1, x => {
+      const at = swingsOf(x);
+      let used = null;
+      return i => {
+        const { highs: [c, b, a], lows: [f, e, d] } = at(i);
+        if (!a || !d || c === used || !(b.price > a.price && b.price > c.price && e.price < d.price && e.price < f.price)) return false;
+        const out = x.c[i] > lineAt(b, c, i) && x.c[i - 1] <= lineAt(b, c, i - 1);
+        if (out) used = c;
+        return out;
+      };
+    }),
   },
   {
-    // Three drives: each new low is 127-161.8% of the pullback before it, three times.
-    id: 'threeDrives', family: 'harmonic', find: both(1, x => completed(x, ([c, two, b, one, a]) => {
-      if (!a || !(two.price < one.price && c.price < b.price && b.price < a.price)) return null;
-      const grew = (b.price - two.price) / (b.price - one.price);
-      return grew > 1.15 && grew < 1.75 ? c.price - 1.27 * (c.price - two.price) : null;
-    })),
+    // Saucer: twenty candles fall, twenty lie flat, twenty rise, all of them without jumps.
+    id: 'rounding', family: 'figures', find: both(62, x => {
+      const { slope, deviation } = regression(x.c, 20), way = i => 20 * slope[i] / x.atr[i], smooth = i => deviation[i] < x.atr[i];
+      const bowl = i => way(i - 40) < -1 && Math.abs(way(i - 20)) < 1 && way(i) > 1 && smooth(i - 40) && smooth(i - 20) && smooth(i);
+      let was = true;
+      return i => { const now = bowl(i), fresh = now && !was; was = now; return fresh; };
+    }),
+  },
+  {
+    // Pennant: after a pole of five candles the price squeezes, and then it closes above the second half of the pause.
+    id: 'pennant', family: 'figures', find: both(25, x => {
+      let pole = null;
+      const edges = (from, to) => { let top = -Infinity, bottom = Infinity; for (let k = from; k < to; k++) { top = Math.max(top, x.h[k]); bottom = Math.min(bottom, x.l[k]); } return [top, bottom]; };
+      return i => {
+        const move = x.c[i] - x.o[i - 4];
+        if (move > 3 * x.atr[i - 5]) { pole = { at: i, half: x.c[i] - move / 2 }; return false; }
+        if (!pole || i - pole.at > 15 || x.l[i] < pole.half) { pole = null; return false; }
+        if (i - pole.at < 5) return false;
+        const middle = Math.ceil((pole.at + 1 + i) / 2), [top, bottom] = edges(pole.at + 1, middle), [high, low] = edges(middle, i);
+        const out = high < top && low > bottom && x.c[i] > high;
+        if (out) pole = null;
+        return out;
+      };
+    }),
+  },
+  {
+    // V: a fall of four ranges within eight candles, and half of it is taken back just as quickly.
+    id: 'vTurn', family: 'figures', find: both(40, x => {
+      const lowest = x.bottom(20), highest = x.top(8);
+      return i => {
+        for (let k = i - 1; k >= i - 8; k--) if (x.l[k] === lowest[i]) return highest[k] - x.l[k] > 4 * x.atr[i] && crosses(x, i, (highest[k] + x.l[k]) / 2, 1);
+        return false;
+      };
+    }),
+  },
+  {
+    // Bump and run: the price falls along a line, then breaks away from it at least twice as far as before, and closes back above the line.
+    id: 'bumpAndRun', family: 'figures', find: both(1, x => {
+      const at = swingsOf(x);
+      let line = null; // { a, b, lead, deep }: two highs, how far the price was below their line between them and after them
+      return i => {
+        const { highs: [b, a], fresh } = at(i);
+        if (fresh > 0 && a?.price > b.price && !(line?.deep >= 2 * line?.lead)) {
+          line = { a, b, lead: 0, deep: 0 };
+          for (let k = a.at; k <= b.at; k++) line.lead = Math.max(line.lead, lineAt(a, b, k) - x.l[k]);
+          for (let k = b.at + 1; k < i; k++) line.deep = Math.max(line.deep, lineAt(a, b, k) - x.l[k]);
+        }
+        if (!line) return false;
+        const level = lineAt(line.a, line.b, i);
+        if (x.c[i] > level) { const ran = line.deep >= 2 * line.lead; line = null; return ran; }
+        line.deep = Math.max(line.deep, level - x.l[i]);
+        return false;
+      };
+    }),
+  },
+  {
+    // Three rising valleys: three lows, each higher than the last, and a close above every high between them.
+    id: 'threeValleys', family: 'figures', find: both(1, x => {
+      const at = swingsOf(x);
+      return i => {
+        const { highs, lows: [c, b, a] } = at(i);
+        if (!a || !(c.price > b.price && b.price > a.price)) return false;
+        const peak = Math.max(...highs.filter(swing => swing.at > a.at).map(({ price }) => price));
+        return peak > c.price + 1.5 * x.atr[i] && crosses(x, i, peak, 1);
+      };
+    }),
+  },
+  { id: 'pipeBottom', family: 'figures', find: spikes(1) },
+  { id: 'hornBottom', family: 'figures', find: spikes(2) },
+  {
+    // Elliott: after waves 1, 2 and 3 the fourth has ended above the top of the first, and the fifth is still to come.
+    id: 'elliottFourth', family: 'figures', find: both(1, x => {
+      const at = turnsOf(x);
+      return i => {
+        const { points: [four, three, two, one, zero], fresh } = at(i);
+        if (!fresh || !zero || four.side > 0 || !(two.price > zero.price && four.price > one.price)) return false;
+        const back = (three.price - four.price) / (three.price - two.price);
+        return three.price - two.price > one.price - zero.price && back > 0.2 && back < 0.6;
+      };
+    }),
+  },
+  {
+    // Elliott: five waves down are over. The second is shorter than the first, the third not the shortest, the fourth does not reach the first.
+    id: 'elliottFifth', family: 'figures', find: both(1, x => {
+      const at = turnsOf(x);
+      return i => {
+        const { points: [five, four, three, two, one, zero], fresh } = at(i);
+        return fresh && zero && five.side < 0 && five.price < three.price && three.price < one.price && two.price < zero.price && four.price < one.price
+          && two.price - three.price > Math.min(zero.price - one.price, four.price - five.price);
+      };
+    }),
+  },
+  {
+    // Falling channel: a line through two highs and its parallel under the lowest low between them. The lower edge holds the price.
+    id: 'channelEdge', family: 'figures', find: both(1, x => {
+      const at = swingsOf(x);
+      let channel = null;
+      return i => {
+        const { highs: [b, a], fresh } = at(i);
+        if (fresh > 0) {
+          channel = a?.price > b.price ? { a, b, width: 0 } : null;
+          for (let k = a?.at; channel && k <= b.at; k++) channel.width = Math.max(channel.width, lineAt(a, b, k) - x.l[k]);
+        }
+        return channel !== null && i - channel.b.at <= 60 && rejects(x, i, lineAt(channel.a, channel.b, i) - channel.width, 0.2 * x.atr[i]) === 1;
+      };
+    }),
+  },
+  {
+    // Minervini's volatility contraction: in a rise each pullback is shallower than the last one, and then the price passes the last high.
+    id: 'contraction', family: 'figures', find: both(52, x => {
+      const at = swingsOf(x), slow = x.ema(50);
+      return i => {
+        const { highs: [b, a], lows: [d, c] } = at(i);
+        if (!a || !c || !(a.at < c.at && c.at < b.at && b.at < d.at)) return false;
+        const first = a.price - c.price, second = b.price - d.price;
+        return first > 2 * x.atr[i] && second < 0.7 * first && d.price > c.price && b.price < a.price + 0.2 * first && slow[i] > slow[i - 10] && crosses(x, i, b.price, 1);
+      };
+    }),
   },
 ];
 
-/**
- * Waits for the last point of a figure: the price falls to its level, turns there and closes above it.
- * `levelOf(points)` gets the zigzag, newest first, whose last point is a high, and returns that level or null.
- */
-function completed(x, levelOf) {
-  const at = turnsOf(x);
-  let figure = null; // { level, high, until, reach }
-  return i => {
-    const { points, fresh } = at(i);
-    if (fresh && points.length > 3 && points[0].side > 0) {
-      const level = levelOf(points);
-      if (level !== null && level < points[0].price) figure = { level, high: points[0].price, until: i + 80, reach: 0.25 * (points[0].price - level) };
-    }
-    if (!figure) return false;
-    if (i > figure.until || x.h[i] > figure.high || x.c[i] < figure.level - figure.reach) { figure = null; return false; }
-    const turned = x.l[i] <= figure.level && x.c[i] > figure.level && x.c[i] > x.o[i];
-    if (turned) figure = null;
-    return turned;
-  };
-}
-
-/** `b`: how much of XA the leg AB takes back, `c`: how much of AB the leg BC does, `d`: where D is on XA, `cd`: CD in legs of BC. */
-function harmonic({ b: [b0, b1], c: [c0, c1], d, cd: [e0, e1] }) {
-  return both(1, x => completed(x, ([c, b, a, start]) => {
-    const leg = a.price - start.price, ab = (a.price - b.price) / leg, bc = (c.price - b.price) / (a.price - b.price);
-    if (!(leg > 0 && ab > b0 && ab < b1 && bc > c0 && bc < c1)) return null;
-    const level = a.price - d * leg, cd = (c.price - level) / (c.price - b.price);
-    return cd > e0 && cd < e1 ? level : null;
-  }));
+/** Two candles with long wicks down, next to each other or one apart, deeper than everything around them, and then a close above both. */
+function spikes(apart) {
+  return both(24, x => {
+    const lowest = x.bottom(20);
+    let level = NaN, at = -Infinity;
+    return i => {
+      const b = i - 1, a = b - apart, deep = Math.max(x.l[a], x.l[b]), free = deep + 0.25 * x.atr[i];
+      if (x.l[a - 1] > free && x.l[i] > free && (apart < 2 || x.l[a + 1] > free) && Math.abs(x.l[a] - x.l[b]) < 0.3 * x.atr[i] && Math.min(x.l[a], x.l[b]) === lowest[i]) [level, at] = [Math.max(x.h[a], x.h[b]), i];
+      const out = i - at <= 5 && x.c[i] > level;
+      if (out) at = -Infinity;
+      return out;
+    };
+  });
 }
