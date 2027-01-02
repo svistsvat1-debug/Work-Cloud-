@@ -237,7 +237,7 @@ test('подія, слабша за поріг, сама не приходить
   assert.ok(!telegram.texts.some(isSignal));
   telegram.write('📈 Сигнал');
   await pass(3000);
-  assert.match(telegram.last.text, /🟢 <b>USDCHF ⬆️ ВГОРУ<\/b>\n⏰ Відкрий рівно о <b>14:10:00<\/b>/);
+  assert.match(telegram.last.text, /🟡 <b>USDCHF ⬆️ ВГОРУ<\/b>\n⏰ Відкрий рівно о <b>14:10:00<\/b>/);
   assert.match(telegram.last.text, /56%/);
 });
 

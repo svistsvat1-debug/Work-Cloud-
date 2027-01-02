@@ -2,6 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { mock } from 'node:test';
+import { deflateSync } from 'node:zlib';
 import { SERVER_SHIFT_MS } from '../src/po/market.js';
 import { buildCandles } from '../src/quotes/candles.js';
 
@@ -163,6 +164,15 @@ export function assetRow(symbol, payout, { active = true, closesAt = null, opens
 
 export function startClock(now = START) {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now });
+  globalThis.CompressionStream = QuickCompression;
+}
+
+/** The real one works in another thread, and the simulated time would run far ahead while a picture is being packed. */
+class QuickCompression extends TransformStream {
+  constructor() {
+    const parts = [];
+    super({ transform: part => { parts.push(part); }, flush: out => out.enqueue(new Uint8Array(deflateSync(Buffer.concat(parts)))) });
+  }
 }
 
 /** Lets `ms` of simulated time pass, giving promises a chance to run in between. */

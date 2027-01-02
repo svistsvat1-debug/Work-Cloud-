@@ -205,6 +205,26 @@ test('кнопка «Сигнал» завжди відповідає, розб�
   assert.match(telegram.last.text, /Тренд: M1/);
 });
 
+test('пара за назвою: у вихідні – OTC; кнопки показують її графік на різних таймфреймах', async () => {
+  const broker = new FakeBroker({ pairs: { EURUSD: 80, EURUSD_otc: 90 } });
+  broker.hours = { EURUSD: { active: false, opensAt: WEDNESDAY + DAY } };
+  const { telegram, cycle } = start({ broker });
+  await cycle();
+  telegram.write('/start');
+  await pass(500);
+  telegram.write('eurusd');
+  await pass(5000);
+  assert.match(telegram.last.text, /💱 <b>EURUSD OTC<\/b>/);
+  const before = telegram.pictures.length, [id] = [...telegram.messages].at(-1);
+  for (const frame of ['M1', 'H4']) { telegram.press(frame); await pass(5000); }
+  assert.deepEqual(telegram.pictures.slice(before).map(({ caption, replyTo }) => [caption.match(/<b>(\w+)/)[1], replyTo]), [['M1', id], ['H4', id]]);
+  assert.match(telegram.pictures.at(-1).caption, /Пунктир – ціна зараз/);
+  telegram.refuse = method => (method === 'sendPhoto' ? { error_code: 500, description: 'Internal Server Error' } : null);
+  telegram.press('M15');
+  await pass(5000);
+  assert.match(telegram.last.text, /графік зараз не вийшов/);
+});
+
 test('Telegram не приймає картинку: сигнал усе одно є, і власника ніхто не турбує', async () => {
   const telegram = new FakeTelegram(), { broker, walks } = lateWalk(Infinity);
   telegram.refuse = method => (method === 'sendPhoto' ? { error_code: 400, description: 'Bad Request: IMAGE_PROCESS_FAILED' } : null);

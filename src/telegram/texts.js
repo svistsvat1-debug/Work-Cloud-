@@ -49,6 +49,8 @@ const word = side => (side > 0 ? 'ВГОРУ' : 'ВНИЗ');
 /** Kinds of signals with their names in the statistics. */
 export const KINDS = { return: '🟢 Повернення OTC', news: '🟢 Біля новин', clock: '🟢 За годинником', technical: '⚪️ Технічні' };
 const MARKS = { return: '🟢', news: '🟢', clock: '🟢', technical: '⚪️' };
+const STRONG = 0.6; // a measured advantage below that is small, and the mark says so
+const markOf = ({ kind, chance }) => (kind !== 'technical' && chance < STRONG ? '🟡' : MARKS[kind]);
 const title = asset => escape(asset.name);
 /** How often an event of the clock comes, by its `on`, see timesOf(). */
 const OFTEN = { 1: 'щопонеділка', 2: 'щовівторка', 3: 'щосереди', 4: 'щочетверга', 5: 'щоп’ятниці', paydays: 'у дні розрахунків у Японії' };
@@ -64,7 +66,7 @@ export function signalText(signal, asset, { zone, now = signal.t, opinion = null
   const proven = kind !== 'technical', wait = Math.round((t - now) / MINUTE);
   const reason = { return: returnReason, news: newsReason, clock: clockReason, technical: technicalReason }[kind];
   const lines = [
-    `${MARKS[kind]} <b>${title(asset)} ${arrow(side)} ${word(side)}</b>`,
+    `${markOf(signal)} <b>${title(asset)} ${arrow(side)} ${word(side)}</b>`,
     ...(kind === 'clock' || kind === 'news' ? [`⏰ Відкрий рівно о <b>${clock(t, zone)}:00</b>${wait > 0 ? ` – за ${wait} ${plural(wait, 'хвилину', 'хвилини', 'хвилин')}` : ''}`] : []),
     `⏱ <b>${duration((closes - t) / 1000)}</b>, до ${moment(closes, zone, now)}`,
     `💰 Виплата ${signal.payout}%, у нулі – від ${percent(breakEven(signal), 1)}`,
@@ -283,6 +285,7 @@ export const HELLO = `👋 <b>Я – Торговий бот-сигнальщи�
 Читаю всі котировки Pocket Option напряму, щохвилини перевіряю кожну пару й раджу: пара, вгору чи вниз, на який час.
 
 🟢 <b>Сильний сигнал</b> – є перевага, яку я виміряв на історії. Їх три види: хвилина до й після важливих новин; хвилина, в яку справжня пара більшість днів іде в той самий бік; OTC-ціна, що ось-ось повернеться до ринкової. Такі приходять самі, у будні.
+🟡 <b>Слабший</b> – перевага того самого виду, але невелика: шанс нижче 60%. Сам не приходить, лише за кнопкою «📈 Сигнал».
 ⚪️ <b>Технічний сигнал</b> – Smart Money, рівні, тренди, Фібоначчі, індикатори. На OTC це 50 на 50, тому лише для демо.
 
 Прибутку не обіцяю: рахую кожен свій сигнал і показую чесну статистику.`;

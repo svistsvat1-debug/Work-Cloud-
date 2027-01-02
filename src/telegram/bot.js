@@ -242,6 +242,11 @@ export class SignalBot {
       case 'principle': return PRINCIPLES[value] && show({ text: say.principleText(value), buttons: [[['‹ До бази знань', 'rules']]] });
       case 'family': return FAMILIES[value] && show(say.familyMenu(value, SETUPS));
       case 'rule': return SETUP_RULES[value] && show({ text: this.#rule(value), buttons: [[['‹ Назад', `family:${SETUPS.find(setup => setup.id === value).family}`]]] });
+      case 'chart': {
+        const [frame, symbol] = [value.split(':')[0], value.slice(value.indexOf(':') + 1)], asset = this.#feed.assets.get(symbol), periodS = PERIODS[frame.toLowerCase()];
+        if (!asset || !periodS || await this.#showChart(chat, message.message_id, { asset }, periodS)) return;
+        return this.#telegram.send(chat, '😕 Цей графік зараз не вийшов. Спробуй ще раз за хвилину.');
+      }
       case 'zones': return show(say.zonesMenu(this.#now()));
       case 'zone':
         if (!say.ZONES[value]) return;
@@ -284,19 +289,22 @@ export class SignalBot {
     await chart;
   }
 
-  /** The chart as an answer to a signal. The signal has been sent already, so when the picture fails, nothing else does. */
-  async #showChart(chat, message, { kind, asset, side, expiry, view }) {
-    const { zone } = this.#settings, isReturn = kind === 'return', periodS = isReturn ? PERIODS.h1 : view?.main?.periodS ?? PERIODS.m5;
+  /** The chart as an answer to a message. What the message says does not depend on it, so when the picture fails, nothing else does. */
+  async #showChart(chat, message, { kind, asset, side, expiry, view }, periodS = view?.main?.periodS ?? PERIODS.m5) {
+    const { zone } = this.#settings, isReturn = kind === 'return';
+    if (isReturn) periodS = PERIODS.h1;
     const frame = Object.keys(PERIODS).find(name => PERIODS[name] === periodS).toUpperCase();
     try {
       const chart = await this.#analyst.chart(asset, periodS);
       const picture = await drawChart(isReturn ? { ...chart, levels: [] } : chart, { // a jump to the real price does not stop at levels
-        title: `${asset.name}  ${frame}`, digits: asset.digits, side, expiry, entry: this.#feed.last(asset.symbol)[1], real: isReturn ? view.target : null,
+        title: `${asset.name}  ${frame}`, digits: asset.digits, side, expiry, entry: this.#feed.last(asset.symbol)?.[1] ?? chart.candles.at(-1).c, real: isReturn ? view.target : null,
         clock: t => say.clock(t, zone), day: t => say.day(t, zone),
       });
       await this.#telegram.picture(chat, picture, say.chartText(frame, side, isReturn ? view.real : undefined), message);
+      return true;
     } catch (error) {
       this.#log(`Графік ${asset.symbol}: ${error.message}`);
+      return false;
     }
   }
 
@@ -355,7 +363,8 @@ export class SignalBot {
   async #pair(chat, asset) {
     const message = await this.#telegram.send(chat, `🔎 Розбираю ${escape(asset.name)}…`);
     const found = await this.#analyst.pair(asset);
-    const show = opinion => this.#telegram.edit(chat, message, say.pairText(found, this.#feed.last(asset.symbol), { zone: this.#settings.zone, opinion }));
+    const frames = [['M1', 'M5', 'M15', 'M30', 'H1', 'H4'].map(name => [name, `chart:${name}:${asset.symbol}`])];
+    const show = opinion => this.#telegram.edit(chat, message, say.pairText(found, this.#feed.last(asset.symbol), { zone: this.#settings.zone, opinion }), frames);
     await show(null);
     const candidate = found.back?.value >= WORTH ? found.back : found.technical;
     const chart = this.#showChart(chat, message, candidate ?? { asset });
@@ -426,8 +435,9 @@ export class SignalBot {
     const wanted = plain(text);
     if (wanted.length < 3) return null;
     const all = [...this.#feed.assets.values()].sort((a, b) => b.active - a.active || a.otc - b.otc);
-    return all.find(({ symbol, name }) => [symbol, name].some(x => plain(x) === wanted))
-      ?? all.find(({ symbol, name }) => [symbol, name].some(x => plain(x).replace(/OTC$/, '') === wanted)) ?? null;
+    const exact = ({ symbol, name }) => [symbol, name].some(x => plain(x) === wanted);
+    const similar = ({ symbol, name }) => [symbol, name].some(x => plain(x).replace(/OTC$/, '') === wanted);
+    return all.find(asset => asset.active && exact(asset)) ?? all.find(similar) ?? null;
   }
 
   /** The pair of an old signal with the payout of that time; a pair can disappear from the list. */

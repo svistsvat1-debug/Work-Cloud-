@@ -128,12 +128,14 @@ export function drawChart({ periodS, candles, slow, slower, levels }, { title, d
     canvas.rect(LEFT, y(price), right - LEFT, 1, 'grid');
     if (taken.every(other => Math.abs(other - y(price)) > 26)) canvas.text(right + 12, y(price) - 10, show(price), 'faint', 3);
   }
-  const every = [5, 10, 15, 30, 60, 120, 240, 360, 720, 1440].find(minutes => minutes * 60 / periodS * step > 150) * 60_000;
-  candles.forEach(({ t }, i) => {
-    if (t % every || x(i) < 40 || x(i) > right - 60) return;
+  const every = [5, 10, 15, 30, 60, 120, 240, 360, 720, 1440, 4320].find(minutes => minutes * 60 / periodS * step > 150) * 60_000;
+  for (let i = 1, free = 60; i < candles.length; i++) { // the first candle of every such stretch; a closed market makes some of them short
+    const { t } = candles[i];
+    if (Math.floor(t / every) === Math.floor(candles[i - 1].t / every) || x(i) < free || x(i) > right - 50) continue;
     canvas.rect(x(i), TOP, 1, bottom - TOP, 'grid');
     canvas.text(x(i) - 2.5 * LETTER * 3, bottom + 14, (every < DAY ? clock : day)(t), 'faint', 3);
-  });
+    free = x(i) + 120;
+  }
   for (const price of levels) if (y(price) > TOP && y(price) < bottom) canvas.rect(LEFT, y(price) - 1, right - LEFT, 2, 'level');
   for (const [average, ink] of [[slower, 'slower'], [slow, 'slow']]) {
     for (let i = 1; i < candles.length; i++) {
