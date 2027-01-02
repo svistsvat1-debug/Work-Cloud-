@@ -18,7 +18,7 @@ export const FAMILIES = {
   wyckoff: '🏛 Вайкофф',
   sessions: '🕰 Сесії',
   counting: '🔢 Рахунок свічок',
-  youtube: '▶️ Стратегії з YouTube',
+  youtube: '▶️ YouTube і блог Pocket Option',
 };
 
 const rule = (name, text, ...sources) => ({ name, text, sources });
@@ -389,4 +389,11 @@ export const SETUP_RULES = {
   ytSarFractal: rule('Parabolic SAR + фрактал', 'Точки SAR і свіжий фрактал показують в один бік. Автор бере графік 10 секунд, угоду на 5 секунд і називає 70%.', SOURCES.yt('3lH1aQbbyqQ')),
   ytLevelStochastic: rule('Рівень + стохастик', 'Рівень утримав ціну, а стохастик повертає із зони 20/80. Автор радить це саме для OTC.', SOURCES.yt('RoQA5sZbhL8')),
   ytKeltnerRsi: rule('Кельтнер × 3 + RSI', 'З каналу самої Pocket Option: ціна вийшла за канал Кельтнера з трьома ATR, а RSI – за 30 чи 70. Угода назад, на 4–5 свічок.', SOURCES.expiryOfficial),
+  poFractal: rule('Фрактал, період 2', 'З каналу Pocket Option: стрілка фрактала під ціною – вгору, над ціною – вниз. Автор бере графік 5 секунд, угоду на 5–10 секунд і сам каже про 57–60%.', SOURCES.yt('4vlqUZj3OMk')),
+  poRsiBreak: rule('Швидкий RSI 5: вихід за край', 'З каналу Pocket Option: RSI 5 піднявся вище 70 – рух сильний, угода за ним угору.', SOURCES.yt('3JT_5_x9INY')),
+  poKeltnerTouch: rule('Дотик до каналу Кельтнера', 'З каналу Pocket Option: ціна торкнулась нижньої межі (EMA 20, ATR 10 × 2), і свічка вже йде вгору.', SOURCES.yt('YxObNn3WFSc')),
+  poEmaRsi: rule('EMA 21 на двох графіках + RSI 9', 'Блог Pocket Option: ціна за трендом на своєму графіку й у п’ять разів більшому, RSI 9 повернувся вище 30. Угода на 1 хвилину.', SOURCES.poMinute),
+  poEmaBands: rule('EMA 5/20 + RSI 9 + Боллінджер', 'Блог Pocket Option: EMA 5 перетнула EMA 20 угору, RSI 9 вище 50, ціна над серединою смуг.', SOURCES.poScalping),
+  poEmaZone: rule('EMA 5/13 після краю RSI 7', 'EMA 5 перетнула EMA 13 угору одразу після того, як RSI 7 побував нижче 30. Угода на 60 секунд.', SOURCES.poHub),
+  poBandsStochastic: rule('Боллінджер + стохастик', 'Ціна біля нижньої смуги (20, 2), а стохастик (14, 3, 3) повертає вгору нижче 20. Угода на 3–5 свічок.', SOURCES.poGuide),
 };

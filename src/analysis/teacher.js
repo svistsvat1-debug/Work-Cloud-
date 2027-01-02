@@ -46,13 +46,14 @@ export class Teacher {
     const until = Math.floor((this.#now() - LESSON_HOUR * HOUR) / DAY) * DAY + LESSON_HOUR * HOUR; // the last moment when a lesson was due
     const learned = this.#memory.learnedUntil ?? until - DAY;
     if (learned >= until) return null;
-    const pairs = this.#feed.active().filter(({ symbol }) => this.#now() - this.#feed.knownUntil(symbol) < 5 * 60_000);
+    const pairs = this.#feed.active();
     // A new bot first has to load its candles in the background: asking for them here would hold up every signal.
     const left = pairs.filter(({ symbol }) => FRAMES.every(({ periodS }) => this.#recorder.atHand(symbol, periodS) >= CANDLES));
     return left.length > pairs.length * 0.8 ? { since: Math.max(learned, until - 2 * DAY), until, left, results: new Map() } : null;
   }
 
   async #study(asset, since, until, results) {
+    await this.#feed.refresh(asset.symbol); // otherwise every timeframe would ask the broker for the same last minutes
     const market = asset.otc ? 'otc' : 'real';
     for (const frame of FRAMES) {
       const { closed } = await this.#recorder.candles(asset.symbol, frame.periodS, CANDLES + (until - since) / DAY * (frame.periodS === 60 ? 1440 : 0));

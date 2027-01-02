@@ -311,6 +311,13 @@ export function planText(plan, { zone, now, minChance, progress }) {
 
 export const calendarText = end => `📰 Мій календар новин закінчується ${date(end, 'UTC')}. Попроси ШІ дописати дні на наступний рік, інакше сигналів біля новин не буде.`;
 
+/** How the strong signals of the last day and week ended, in one line; null when there were none. Each is { wins, losses, profit }. */
+export function weekText(day, week) {
+  const result = ({ wins, losses, profit }) => `${wins} ${among(wins + losses)} у плюс, ${signed(profit)} ставки`;
+  if (!(week.wins + week.losses)) return null;
+  return `📊 Сильні сигнали. ${day.wins + day.losses ? `За добу: ${result(day)}. ` : ''}За тиждень: ${result(week)}.`;
+}
+
 /** The free plan is renewed at midnight UTC, so a bot that comes back right then has most likely used it up. */
 export function absenceText(from, now, zone) {
   const DAY = 86_400_000, newDay = Math.floor(now / DAY) * DAY;

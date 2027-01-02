@@ -225,5 +225,9 @@ export const SOURCES = {
   // Without a page
   own: ['Власна перевірка на котировках Pocket Option', null],
   classic: ['Класичний технічний аналіз', null],
+  poMinute: ['Блог Pocket Option: скальпінг на 1 хвилину', 'https://pocketoption.com/blog/en/post/pocket-option-1-min-scalping-strategy/'],
+  poScalping: ['Блог Pocket Option: що таке скальпінг', 'https://pocketoption.com/blog/en/interesting/trading-strategies/what-is-scalping-ultra-short-term-moves-and-risk/'],
+  poHub: ['Crypto Option Hub: скальпінг на Pocket Option', 'https://crypoptionhub.com/pocket-option-scalping-strategy/'],
+  poGuide: ['Стратегії Pocket Option на 1 хвилину', 'https://pocket-option-ai.vercel.app/ru/blog/pocket-option-strategii-na-1-minutu-dlya-bystrogo-zarabotka'],
   yt: id => ['YouTube', `https://youtu.be/${id}`],
 };

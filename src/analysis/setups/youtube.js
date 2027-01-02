@@ -1,4 +1,4 @@
-// Popular strategies from YouTube, exactly as their authors describe them.
+// Popular strategies from YouTube and from the blog of Pocket Option, exactly as their authors describe them.
 
 import { body, colour, each, rejects, sign } from '../chart.js';
 import { atr, cci, demarker, meanAndDeviation, rsi, sma, stochastic, vortex } from '../series.js';
@@ -132,6 +132,69 @@ export const YOUTUBE = [
       const middle = x.ema(20);
       const outside = i => (x.rsi[i] > 70 && x.h[i] > middle[i] + 3 * x.atr[i] ? 1 : x.rsi[i] < 30 && x.l[i] < middle[i] - 3 * x.atr[i] ? -1 : 0);
       return each(x, 32, i => (outside(i) && !outside(i - 1) ? -outside(i) : 0));
+    },
+  },
+  {
+    // From the channel of Pocket Option: the arrow of the indicator Fractal with the period of 2, the option goes away from it.
+    id: 'poFractal', family: 'youtube', find: x => each(x, 20, i => {
+      const k = i - 2, low = [1, 2].every(n => x.l[k] < x.l[k - n] && x.l[k] < x.l[k + n]), high = [1, 2].every(n => x.h[k] > x.h[k - n] && x.h[k] > x.h[k + n]);
+      return low === high ? 0 : low ? 1 : -1;
+    }),
+  },
+  {
+    // The same channel: a quick RSI that breaks out of 30-70 is a sign of strength.
+    id: 'poRsiBreak', family: 'youtube', find: x => {
+      const quick = rsi(x, 5);
+      return each(x, 20, i => (quick[i] > 70 && quick[i - 1] <= 70 ? 1 : quick[i] < 30 && quick[i - 1] >= 30 ? -1 : 0));
+    },
+  },
+  {
+    // The same channel: the price has touched a side of the channel of Keltner, and the candle already goes back.
+    id: 'poKeltnerTouch', family: 'youtube', find: x => {
+      const middle = x.ema(20), range = atr(x, 10);
+      return each(x, 32, i => (x.l[i] <= middle[i] - 2 * range[i] && colour(x, i) > 0 ? 1 : x.h[i] >= middle[i] + 2 * range[i] && colour(x, i) < 0 ? -1 : 0));
+    },
+  },
+  {
+    // The blog of Pocket Option, for options of a minute: EMA 21 of this chart and of one five times longer, a short pullback of RSI 9.
+    id: 'poEmaRsi', family: 'youtube', find: x => {
+      const own = x.ema(21), longer = x.ema(105), quick = rsi(x, 9);
+      return each(x, 110, i => {
+        const side = sign(own[i] - longer[i]);
+        return side * (x.c[i] - longer[i]) > 0 && side * (quick[i] - 50) > -20 && side * (quick[i - 1] - 50) <= -20 ? side : 0;
+      });
+    },
+  },
+  {
+    // The same blog: EMA 5 crosses EMA 20, RSI 9 and the middle of the bands of Bollinger agree.
+    id: 'poEmaBands', family: 'youtube', find: x => {
+      const fast = x.ema(5), slow = x.ema(20), quick = rsi(x, 9), middle = sma(x.c, 20);
+      return each(x, 30, i => {
+        const side = sign(fast[i] - slow[i]);
+        return side !== sign(fast[i - 1] - slow[i - 1]) && side * (quick[i] - 50) > 0 && side * (x.c[i] - middle[i]) > 0 ? side : 0;
+      });
+    },
+  },
+  {
+    // For a minute: EMA 5 crosses EMA 13 soon after RSI 7 has been in its extreme zone.
+    id: 'poEmaZone', family: 'youtube', find: x => {
+      const fast = x.ema(5), slow = x.ema(13), quick = rsi(x, 7);
+      return each(x, 30, i => {
+        const side = sign(fast[i] - slow[i]);
+        return side !== sign(fast[i - 1] - slow[i - 1]) && [1, 2, 3, 4, 5].some(k => side * (quick[i - k] - 50) < -20) ? side : 0;
+      });
+    },
+  },
+  {
+    // For a minute: the price at a band of Bollinger, and the stochastic turns beyond 20 or 80.
+    id: 'poBandsStochastic', family: 'youtube', find: x => {
+      const { mean, deviation } = meanAndDeviation(x.c, 20), { k, d } = x.stochastic;
+      return each(x, 30, i => {
+        const turn = sign(k[i] - d[i]);
+        if (turn === sign(k[i - 1] - d[i - 1])) return 0;
+        if (turn > 0 && k[i] < 20 && Math.min(x.l[i], x.l[i - 1]) <= mean[i] - 2 * deviation[i]) return 1;
+        return turn < 0 && k[i] > 80 && Math.max(x.h[i], x.h[i - 1]) >= mean[i] + 2 * deviation[i] ? -1 : 0;
+      });
     },
   },
 ];

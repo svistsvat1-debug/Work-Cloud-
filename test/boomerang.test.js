@@ -75,6 +75,22 @@ test('картки бази знань: кожна вміщується в по�
   assert.match(say.principlePage('boomerang', { zone: 'Europe/Kyiv', now: NOON }).text, /Будні, 10:00–22:45/);
 });
 
+test('підсумок дня й тижня рахує лише сильні сигнали, а без них мовчить', () => {
+  const sql = openStorage(), now = Date.UTC(2027, 0, 8, 7), DAY = 86_400_000, journal = new Journal({ sql, recorder: null, now: () => now });
+  const end = (kind, result, daysAgo) => {
+    const { id } = journal.add({ kind, asset: { symbol: 'EURUSD', payout: 80 }, side: 1, expiry: 300, chance: 0.6, at: now - daysAgo * DAY });
+    sql.exec('UPDATE signals SET result = ? WHERE id = ?', result, id);
+  };
+  const text = () => say.weekText(journal.strong(now - DAY), journal.strong(now - 7 * DAY));
+  for (let i = 0; i < 5; i++) end('technical', 'loss', 0.5);
+  end('recoil', 'win', 8);
+  assert.equal(text(), null, 'технічні й давні угоди не рахуються');
+  end('return', 'loss', 3); end('news', 'win', 2); end('recoil', 'tie', 0.5);
+  assert.equal(text(), '📊 Сильні сигнали. За тиждень: 1 з 2 у плюс, −0,2 ставки.');
+  end('boomerang', 'win', 0.5);
+  assert.equal(text(), '📊 Сильні сигнали. За добу: 1 з 1 у плюс, +0,8 ставки. За тиждень: 2 з 3 у плюс, +0,6 ставки.');
+});
+
 test('серії 1-2-4 спільні для Бумеранга й Відскоку: яка ставка наступна, скільки серій закрито, скільки програно, і підсумок у ставках', () => {
   const sql = openStorage(), journal = new Journal({ sql, recorder: null });
   const end = (result, payout = 80) => {

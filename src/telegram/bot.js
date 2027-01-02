@@ -269,8 +269,8 @@ export class SignalBot {
     const today = say.date(now, zone);
     if (this.#memory.recall('morning') === today) return;
     this.#memory.remember('morning', today);
-    const { newsEnd } = this.#analyst;
-    await this.#tell([`☀️ Доброго ранку!`, this.#plan(), ...(newsEnd && newsEnd - now < CALENDAR_SHORT ? [say.calendarText(newsEnd)] : [])].join('\n\n'));
+    const { newsEnd } = this.#analyst, since = days => this.#journal.strong(now - days * DAY), results = say.weekText(since(1), since(7));
+    await this.#tell([`☀️ Доброго ранку!`, ...(results ? [results] : []), this.#plan(), ...(newsEnd && newsEnd - now < CALENDAR_SHORT ? [say.calendarText(newsEnd)] : [])].join('\n\n'));
   }
 
   // What the owner asks for

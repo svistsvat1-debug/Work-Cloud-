@@ -1,5 +1,7 @@
 // The diary of signals: what was advised, at what price, and how it ended. The only honest judge of the bot.
 
+import { isProven } from './analyst.js';
+
 const MINUTE = 60_000;
 const DAY = 86_400_000;
 const SETTLED = 2000; // after a moment: by then all of its ticks have come
@@ -87,6 +89,12 @@ export class Journal {
       expected: decided.length ? decided.reduce((sum, row) => sum + row.chance, 0) / decided.length : null,
       profit: rows.reduce((sum, row) => sum + (row.result === 'win' ? row.payout / 100 : row.result === 'loss' ? -1 : 0), 0),
     };
+  }
+
+  /** All strong signals since a moment together: { wins, losses, profit }, see stats(). */
+  strong(since) {
+    const kinds = [...this.#sql.exec('SELECT DISTINCT kind FROM signals WHERE t >= ?', since)].map(({ kind }) => kind).filter(isProven);
+    return kinds.map(kind => this.stats(kind, since)).reduce((sum, { wins, losses, profit }) => ({ wins: sum.wins + wins, losses: sum.losses + losses, profit: sum.profit + profit }), { wins: 0, losses: 0, profit: 0 });
   }
 
   /** How the signals ended that a mind had analysed by itself: { [name]: { with: [wins, losses], against: [wins, losses] } }. */
