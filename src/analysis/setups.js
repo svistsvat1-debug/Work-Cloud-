@@ -85,6 +85,19 @@ function readLevels(x) {
   return { bounce, broken, retest };
 }
 
+/**
+ * Support and resistance for the eye: below and above the price, the level near which the most swings of the last
+ * 300 candles turned around. A level where the price is standing right now is left out.
+ */
+export function strongestLevels({ n, c, atr: range, structure: { swings } }) {
+  const last = n - 1, near = 0.4 * range[last];
+  const recent = swings.filter(({ at }) => last - at <= 300).map(({ price }) => price);
+  const levels = recent.map(price => recent.filter(other => Math.abs(other - price) <= near)).filter(({ length }) => length >= 3)
+    .map(same => ({ touches: same.length, price: same.reduce((sum, x) => sum + x, 0) / same.length }));
+  const strongest = side => levels.filter(({ price }) => side * (price - c[last]) > range[last] && side * (price - c[last]) < 12 * range[last]).sort((a, b) => b.touches - a.touches || side * (a.price - b.price))[0]?.price;
+  return [strongest(-1), strongest(1)].filter(Number.isFinite);
+}
+
 /** High, low and close of the previous day of the broker, for every candle; NaN during the first day. */
 function previousDays({ n, t, h, l, c }) {
   const high = new Float64Array(n).fill(NaN), low = new Float64Array(n).fill(NaN), close = new Float64Array(n).fill(NaN);

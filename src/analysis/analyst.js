@@ -9,6 +9,8 @@
 
 import { breakEvenWinRate, isTraded } from '../po/market.js';
 import { PERIODS } from '../quotes/history.js';
+import { toSeries } from './series.js';
+import { Chart, strongestLevels } from './setups.js';
 import { ANALYSED, examine } from './technical.js';
 
 const MINUTE = 60_000;
@@ -21,6 +23,7 @@ const PATIENCE = { payout: 85, hope: 0.013 }; // hope: the chance of that within
 const NEWS_AROUND = 15 * MINUTE; // so near to scheduled news the chart of a real pair tells nothing
 const CANDLES = 1000;
 const CANDLES_AT_ONCE = 450; // for a pair whose candles are not stored yet: more of them would take half a minute
+const DRAWN = 80; // candles in a picture
 
 /** What a stake of 1 brings on average. */
 export const expectedValue = (chance, payout) => chance * (1 + payout / 100) - 1;
@@ -172,9 +175,16 @@ export class Analyst {
 
   #examine(asset) {
     const now = this.#now(), expiries = asset.expiries.filter(expiry => isTraded(asset, now, now + expiry * 1000));
-    return examine(periodS => this.#recorder.candles(asset.symbol, periodS, Math.min(CANDLES, this.#recorder.atHand(asset.symbol, periodS) || CANDLES_AT_ONCE)), {
-      now, expiries, market: asset.otc ? 'otc' : 'real', memory: this.#memory,
-    });
+    return examine(periodS => this.#candles(asset, periodS), { now, expiries, market: asset.otc ? 'otc' : 'real', memory: this.#memory });
+  }
+
+  #candles({ symbol }, periodS) { return this.#recorder.candles(symbol, periodS, Math.min(CANDLES, this.#recorder.atHand(symbol, periodS) || CANDLES_AT_ONCE)); }
+
+  /** What a picture of the chart needs: the last candles with the unfinished one, the averages that make the trend, the strongest levels. */
+  async chart(asset, periodS) {
+    const { closed, forming } = await this.#candles(asset, periodS);
+    const candles = forming ? [...closed, forming] : closed, x = new Chart(toSeries(candles));
+    return { periodS, candles: candles.slice(-DRAWN), slow: x.ema(50).slice(-DRAWN), slower: x.ema(200).slice(-DRAWN), levels: strongestLevels(x) };
   }
 }
 

@@ -33,12 +33,13 @@ export class Telegram {
     this.#saveOffset = offset.save;
   }
 
+  /** @param {object | FormData} params a form when there is a file among them */
   async call(method, params = {}, timeoutMs = 20 * SECOND) {
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), timeoutMs);
     try {
       const response = await this.#fetch(`https://api.telegram.org/bot${this.#token}/${method}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(params), signal: abort.signal,
+        method: 'POST', signal: abort.signal, ...(params instanceof FormData ? { body: params } : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(params) }),
       });
       const answer = await response.json();
       if (!answer.ok) throw new TelegramError(method, answer);
@@ -66,6 +67,15 @@ export class Telegram {
       await pause(error.retryMs);
       return (await this.call('sendMessage', params)).message_id;
     }
+  }
+
+  /** Sends a PNG as an answer to a message, without a sound. */
+  async picture(chat, png, caption, replyTo) {
+    const form = new FormData();
+    const fields = { chat_id: chat, caption, parse_mode: 'HTML', disable_notification: true, reply_parameters: JSON.stringify({ message_id: replyTo, allow_sending_without_reply: true }) };
+    for (const [name, value] of Object.entries(fields)) form.set(name, String(value));
+    form.set('photo', new Blob([png], { type: 'image/png' }), 'chart.png');
+    await this.call('sendPhoto', form);
   }
 
   /** Replaces the text and the buttons of a message that the bot has sent before. */

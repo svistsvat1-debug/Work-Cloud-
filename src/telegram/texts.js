@@ -22,6 +22,7 @@ function format(zone, options) {
 }
 export const clock = (t, zone) => format(zone, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(t);
 export const date = (t, zone) => format(zone, { weekday: 'short', day: '2-digit', month: '2-digit' }).format(t);
+export const day = (t, zone) => format(zone, { day: '2-digit', month: '2-digit' }).format(t);
 /** «20:45», and with the day when it is not today. */
 export const moment = (t, zone, now) => (date(t, zone) === date(now, zone) ? clock(t, zone) : `${date(t, zone)}, ${clock(t, zone)}`);
 
@@ -127,6 +128,11 @@ const among = n => `з ${n}`;
 
 export const opinionText = ({ verdict, reason, risk, model }) => `🤖 Gemini: <b>${verdict}</b>. ${escape(reason)}${risk ? `\n⚠️ ${escape(risk)}` : ''}${model ? `\n<i>${escape(model)}</i>` : ''}`;
 
+/** Under the picture of a chart: what the lines mean. `real`: for a return, the price on the real market, or null when the pair is not traded there. */
+export const chartText = (frame, side, real) => `<b>${frame}</b>. ${real === undefined
+  ? `${side ? 'Пунктир – ціна входу' : 'Пунктир – ціна зараз'}, сірі лінії – рівні, криві – середні EMA 50 (синя) і EMA 200 (фіолетова).`
+  : `${side > 0 ? 'Зелений' : 'Червоний'} пунктир – ціна входу, жовтий – ${real === null ? 'опорна ціна' : 'ціна на справжньому ринку'}. Туди пара повертається одним стрибком.`}`;
+
 const RESULTS = { win: '✅ Плюс', loss: '❌ Мінус', tie: '↩️ Повернення ставки', unknown: '❔ Результат невідомий: не було котировок' };
 
 export function resultText(signal, asset, stats) {
@@ -184,7 +190,7 @@ export function statsText({ stats, open, lessons, health, zone }) {
     `⏳ Відкритих: ${open}`, '',
     `За виплати 92% у нулі виходиш від 52,1%. До 50 сигналів відсоток ще нічого не доводить.`, '',
     `🧠 Пам’ять: ${lessons.signals.toLocaleString('uk-UA')} перевірених входів, останній урок – ${lessons.until ? `${date(lessons.until, zone)}, ${clock(lessons.until, zone)}` : 'ще попереду'}.`,
-    `🧲 Повернення до ринку за 9 днів: ${health.seen}, за правилом мало бути ${number(health.expected, 0)}.`,
+    ...(health.expected >= 1 ? [`🧲 Повернення до ринку за 9 днів: ${health.seen}, за правилом мало бути ${number(health.expected, 0)}.`] : []),
   ].join('\n');
 }
 

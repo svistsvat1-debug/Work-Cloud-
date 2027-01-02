@@ -37,6 +37,7 @@ src/knowledge/  rules, principles           правила з джерелами
   │             measured, clock, news       як часто виграє кожен сетап; рухи за годинником і біля новин (пише `npm run study`)
 src/ai/         gemini, advisor             друга думка й відповіді на запитання
 src/telegram/   api, texts, bot             розмова з власником
+  │             picture                     графік до сигналу: PNG без бібліотек
 src/bot.js      Bot                         усе разом: update() і work() щохвилини
 src/worker.js   QuoteHub                    Cloudflare: будильник щохвилини, сторінка, CSV
 cli/bot.js      npm start                   те саме на комп'ютері

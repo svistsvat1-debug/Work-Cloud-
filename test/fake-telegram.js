@@ -5,6 +5,7 @@ export const OWNER = 7;
 export class FakeTelegram {
   messages = new Map(); // id -> { chat, text, buttons, replyTo, silent, versions }: as they look now
   calls = []; // names of all methods
+  pictures = []; // { chat, caption, replyTo, png }
   refuse = () => null; // (method, params) => { error_code, description }
   #updates = [];
   #waiting = [];
@@ -15,7 +16,7 @@ export class FakeTelegram {
   fetch = async (url, { body, signal } = {}) => {
     const [, method] = url.match(/^https:\/\/api\.telegram\.org\/bot[^/]+\/(\w+)$/) ?? [];
     if (!method) throw new Error(`несподівана адреса ${url}`);
-    const params = JSON.parse(body ?? '{}');
+    const params = body instanceof FormData ? Object.fromEntries(body) : JSON.parse(body ?? '{}');
     this.calls.push(method);
     const refusal = this.refuse(method, params);
     const answer = refusal ? { ok: false, ...refusal } : { ok: true, result: await this.#answer(method, params, signal) };
@@ -59,6 +60,10 @@ export class FakeTelegram {
         const id = ++this.#lastMessage;
         this.messages.set(id, { chat: params.chat_id, text: params.text, buttons: params.reply_markup?.inline_keyboard ?? [], replyTo: params.reply_parameters?.message_id, silent: params.disable_notification, versions: [params.text] });
         return { message_id: id };
+      }
+      case 'sendPhoto': {
+        this.pictures.push({ chat: Number(params.chat_id), caption: params.caption, replyTo: JSON.parse(params.reply_parameters).message_id, png: new Uint8Array(await params.photo.arrayBuffer()) });
+        return { message_id: ++this.#lastMessage };
       }
       case 'editMessageText': {
         const message = this.messages.get(params.message_id);

@@ -49,6 +49,8 @@ test('сильний сигнал приходить сам, поверненн�
   assert.match(text, /4 години/);
   assert.match(text, /Ймовірність <b>70%/); // four of the last 9.6 hours: a return comes with 42%, otherwise it is a coin
   const sentAt = bot.journal.last(1)[0].t;
+  assert.deepEqual(telegram.pictures.map(({ replyTo }) => replyTo), [id], 'до сигналу – графік');
+  assert.match(telegram.pictures[0].caption, /<b>H1<\/b>\. Червоний пунктир – ціна входу, жовтий – ціна на справжньому ринку/);
 
   await run(returnsAt + 2 * MINUTE);
   const note = telegram.last;
@@ -201,6 +203,21 @@ test('кнопка «Сигнал» завжди відповідає, розб�
   await pass(5000);
   assert.match(telegram.last.text, /💱 <b>EURUSD OTC<\/b>/);
   assert.match(telegram.last.text, /Тренд: M1/);
+});
+
+test('Telegram не приймає картинку: сигнал усе одно є, і власника ніхто не турбує', async () => {
+  const telegram = new FakeTelegram(), { broker, walks } = lateWalk(Infinity);
+  telegram.refuse = method => (method === 'sendPhoto' ? { error_code: 400, description: 'Bad Request: IMAGE_PROCESS_FAILED' } : null);
+  const { bot, cycle, problems } = start({ broker, walks, telegram });
+  await cycle();
+  telegram.write('/start');
+  await pass(500);
+  await cycle();
+  assert.ok(telegram.calls.includes('sendPhoto'));
+  assert.ok(telegram.texts.some(text => text.includes('🟢 <b>CHFJPY OTC')));
+  assert.equal(bot.journal.open().length, 1);
+  assert.ok(!telegram.texts.some(text => text.includes('😕')));
+  assert.ok(problems.some(problem => problem.includes('IMAGE_PROCESS_FAILED')));
 });
 
 test('немає котировок: власник дізнається про це раз, а потім – що все гаразд', async () => {

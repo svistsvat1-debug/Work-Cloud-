@@ -5,7 +5,9 @@ import { FRAMES } from '../analysis/technical.js';
 import { PRINCIPLES } from '../knowledge/principles.js';
 import { FAMILIES, SETUP_RULES } from '../knowledge/rules.js';
 import { describe } from '../ai/advisor.js';
+import { PERIODS } from '../quotes/history.js';
 import { escape } from './api.js';
+import { drawChart } from './picture.js';
 import * as say from './texts.js';
 
 const MINUTE = 60_000;
@@ -114,6 +116,7 @@ export class SignalBot {
       const signal = this.#writeDown(sure);
       const message = await this.#tell(say.signalText(signal, sure.asset, this.#settings), { silent: this.#isQuiet() });
       this.#journal.note(signal.id, { message });
+      await this.#showChart(this.#owner.chat, message, sure);
       await this.#addOpinion(signal, sure, message);
     }
   }
@@ -255,6 +258,7 @@ export class SignalBot {
   async #signal(chat, message = null) {
     if (this.#busy) return this.#telegram.send(chat, '⏳ Уже рахую, зачекай кілька секунд.');
     this.#busy = true;
+    let chart = null;
     try {
       const pairs = this.#analyst.ready(this.#settings.minPayout).length, early = !this.#analyst.ready().length;
       const search = early ? '⏳ Я щойно запустився й завантажую свічки. Сигнал пришлю сам – за хвилину чи дві.' : `🔎 Перевіряю ${pairs} ${say.plural(pairs, 'пару', 'пари', 'пар')} на п’яти таймфреймах…`;
@@ -269,12 +273,30 @@ export class SignalBot {
       const next = candidate.kind === 'technical' ? this.#nextStrong()[0] : null;
       const show = thought => this.#telegram.edit(chat, message, say.signalText(signal, candidate.asset, { ...this.#settings, now: this.#now(), opinion: thought, next }), [[['🔁 Інший сигнал', 'signal'], ['📅 Розклад', 'plan']]]);
       await show(opinion);
+      if (!EVENTS.includes(candidate.kind)) chart = this.#showChart(chat, message, candidate);
       if (candidate.kind !== 'technical') {
         const thought = await this.#opinion([candidate]);
         if (thought) { this.#journal.note(signal.id, { opinion: thought }); await show(thought); }
       }
     } finally {
       this.#busy = false;
+    }
+    await chart;
+  }
+
+  /** The chart as an answer to a signal. The signal has been sent already, so when the picture fails, nothing else does. */
+  async #showChart(chat, message, { kind, asset, side, expiry, view }) {
+    const { zone } = this.#settings, isReturn = kind === 'return', periodS = isReturn ? PERIODS.h1 : view?.main?.periodS ?? PERIODS.m5;
+    const frame = Object.keys(PERIODS).find(name => PERIODS[name] === periodS).toUpperCase();
+    try {
+      const chart = await this.#analyst.chart(asset, periodS);
+      const picture = await drawChart(isReturn ? { ...chart, levels: [] } : chart, { // a jump to the real price does not stop at levels
+        title: `${asset.name}  ${frame}`, digits: asset.digits, side, expiry, entry: this.#feed.last(asset.symbol)[1], real: isReturn ? view.target : null,
+        clock: t => say.clock(t, zone), day: t => say.day(t, zone),
+      });
+      await this.#telegram.picture(chat, picture, say.chartText(frame, side, isReturn ? view.real : undefined), message);
+    } catch (error) {
+      this.#log(`Графік ${asset.symbol}: ${error.message}`);
     }
   }
 
@@ -336,8 +358,10 @@ export class SignalBot {
     const show = opinion => this.#telegram.edit(chat, message, say.pairText(found, this.#feed.last(asset.symbol), { zone: this.#settings.zone, opinion }));
     await show(null);
     const candidate = found.back?.value >= WORTH ? found.back : found.technical;
+    const chart = this.#showChart(chat, message, candidate ?? { asset });
     const opinion = candidate && await this.#opinion([candidate]);
     if (opinion) await show(opinion);
+    await chart;
   }
 
   async #question(chat, text) {
