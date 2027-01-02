@@ -9,3 +9,5 @@ data/
 *.har
 # The memory of the bot when it runs on this computer
 bot.sqlite*
+# Python keeps compiled files here
+__pycache__/

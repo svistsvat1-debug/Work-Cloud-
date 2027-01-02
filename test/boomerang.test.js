@@ -75,14 +75,14 @@ test('картки бази знань: кожна вміщується в по�
   assert.match(say.principlePage('boomerang', { zone: 'Europe/Kyiv', now: NOON }).text, /Будні, 10:00–22:45/);
 });
 
-test('серії 1-2-4: яка ставка наступна, скільки серій закрито, скільки програно, і підсумок у ставках', () => {
+test('серії 1-2-4 спільні для Бумеранга й Відскоку: яка ставка наступна, скільки серій закрито, скільки програно, і підсумок у ставках', () => {
   const sql = openStorage(), journal = new Journal({ sql, recorder: null });
   const end = (result, payout = 80) => {
-    const { id } = journal.add({ kind: 'boomerang', asset: { symbol: 'EURUSD', payout }, side: 1, expiry: 300, chance: 0.6, at: Date.now() + journal.last(99).length });
+    const { id } = journal.add({ kind: journal.last(99).length % 2 ? 'recoil' : 'boomerang', asset: { symbol: 'EURUSD', payout }, side: 1, expiry: 300, chance: 0.6, at: Date.now() + journal.last(99).length });
     sql.exec('UPDATE signals SET result = ? WHERE id = ?', result, id);
-    return journal.rows('boomerang');
+    return journal.rows(['boomerang', 'recoil']);
   };
-  assert.deepEqual(journal.rows('boomerang'), { step: 0, won: 0, lost: 0, profit: 0 });
+  assert.deepEqual(journal.rows(['boomerang', 'recoil']), { step: 0, won: 0, lost: 0, profit: 0 });
   assert.equal(end('loss').step, 1);
   assert.equal(end('tie').step, 1, 'повернення ставки нічого не змінює');
   assert.equal(end('loss').step, 2);
@@ -99,9 +99,9 @@ test('ставка в повідомленнях: після першого мі
   assert.equal(say.signalText(signal(0, 82), asset, settings), '🪃 <b>EUR/USD</b> · 64%\n⬆️ <b>ВГОРУ</b>\n⏱ <b>5 хвилин</b>\n⏰ Відкрий зараз, до <b>14:01:00</b>', 'пара, напрямок, час – і нічого зайвого');
   const after = (step, result, chase = true) => say.resultText(signal(step, 82, result), asset, { chase }).split('\n')[1];
   assert.equal(say.resultText(signal(0, 82, 'win'), asset, { chase: true }), '✅ Плюс · EUR/USD ⬆️');
-  assert.equal(after(0, 'loss'), '🔁 Наступний Бумеранг – ставка ×2');
-  assert.equal(after(1, 'loss'), '🔁 Наступний Бумеранг – ставка ×4');
-  assert.equal(after(1, 'tie'), '🔁 Наступний Бумеранг – ставка ×2', 'ставку повернули – догін лишається той самий');
+  assert.equal(after(0, 'loss'), '🔁 Наступний Бумеранг чи Відскок – ставка ×2');
+  assert.equal(after(1, 'loss'), '🔁 Наступний Бумеранг чи Відскок – ставка ×4');
+  assert.equal(after(1, 'tie'), '🔁 Наступний Бумеранг чи Відскок – ставка ×2', 'ставку повернули – догін лишається той самий');
   assert.equal(after(2, 'loss'), '🛑 Це вже 3-й мінус поспіль, далі знову звичайна ставка');
   assert.equal(after(2, 'win'), undefined);
   assert.equal(after(0, 'loss', false), undefined, 'хто не бере догонів, тому вони не заважають');
@@ -113,7 +113,7 @@ const wave = (at, height, back) => t => height * (Math.min(1, Math.max(0, (t - a
 function start(broker, releases = {}) {
   const telegram = new FakeTelegram();
   const timetable = { clock: { until: 0, events: [] }, news: { until: 0, groups: {} }, releases };
-  const bot = new Bot({ sql: openStorage(), walks: {}, timetable, openSocket: broker.openSocket, fetch: telegram.fetch, secrets: { TELEGRAM_BOT_TOKEN: 'token' } });
+  const bot = new Bot({ sql: openStorage(), walks: {}, timetable, recoil: { pairs: {}, trees: [] }, openSocket: broker.openSocket, fetch: telegram.fetch, secrets: { TELEGRAM_BOT_TOKEN: 'token' } });
   const cycle = () => during(bot.update().then(() => bot.work()));
   const run = async until => {
     while (nextCycle(Date.now()) < until) {
@@ -154,7 +154,7 @@ test('сигнал приходить за кілька секунд після 
   assert.equal(telegram.texts.filter(isBoomerang).length, 1);
   telegram.write('📊 Статистика');
   await pass(500);
-  assert.match(telegram.last.text, /🪃 Бумеранг: <b>1 з 1<\/b> у плюс \(100%\)\n.+\n {3}ставками 1-2-4: плюсом закрито 1 з 1 серій, підсумок \+0,8 ставки/);
+  assert.match(telegram.last.text, /🪃 Бумеранг: <b>1 з 1<\/b> у плюс \(100%\)\n[^]+\n {3}Бумеранг і Відскок ставками 1-2-4: плюсом закрито 1 з 1 серій, підсумок \+0,8 ставки/);
 });
 
 test('після мінуса результат підказує подвоєну ставку на наступний сигнал', async () => {
@@ -164,7 +164,7 @@ test('після мінуса результат підказує подвоєн
   await cycle();
   telegram.write('/start');
   await run(HOUR_CANDLE + 7 * MINUTE);
-  assert.match(telegram.last.text, /^❌ Мінус · GBPCHF .+\n🔁 Наступний Бумеранг – ставка ×2$/);
+  assert.match(telegram.last.text, /^❌ Мінус · GBPCHF .+\n🔁 Наступний Бумеранг чи Відскок – ставка ×2$/);
   const result = [...telegram.messages].at(-1)[0];
   telegram.press('🔍 Чому мінус');
   await pass(500);

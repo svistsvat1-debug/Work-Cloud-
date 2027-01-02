@@ -89,7 +89,8 @@ function showMarket(market) {
   for (const [name, title] of Object.entries({ telegram: 'Telegram', ai: 'AI' })) {
     const problem = market.problems[name];
     $(name).className = problem ? 'bad' : 'ok';
-    $(name).textContent = `${title}: ${problem ?? 'працює'}`;
+    const minds = name === 'ai' ? market.problems.minds : [];
+    $(name).textContent = `${title}: ${minds.length ? minds.map(mind => `${mind.name} – ${mind.problem ?? 'працює'}`).join(' · ') : problem ?? 'працює'}`;
     $(name).hidden = false;
   }
   if (!chosen && pairs.length) watch((pairs.find(p => p.type === 'currency') ?? pairs[0]).symbol); else showPairs();

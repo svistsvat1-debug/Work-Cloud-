@@ -105,7 +105,7 @@ test('AI розбирає три найкращі пари окремо: пер�
   let third;
   const run = async (model, { messages: [, { content }] }) => {
     const pairs = content.split('ПАРА ').slice(1).map(part => JSON.parse(part.slice(part.indexOf('{'))));
-    seen.push(pairs.map(({ пара }) => пара));
+    if (pairs.length) seen.push(pairs.map(({ пара }) => пара)); // the first question of all is only whether it works
     return { choices: [{ message: { content: JSON.stringify({ pairs: pairs.map((_, i) => ({ number: i + 1, direction: i < 2 ? 'не бачу' : third.side > 0 ? 'вгору' : 'вниз', confidence: 10, entry: i === 2 ? 'добра' : 'погана', reason: '<b>видно</b>' })) }) } }] };
   };
   const pairs = Object.fromEntries(['EURUSD', 'GBPUSD', 'EURGBP', 'AUDUSD', 'USDJPY'].map(name => [`${name}_otc`, 92]));

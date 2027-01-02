@@ -5,6 +5,7 @@
 //  - `clock`: a real pair goes the same way at the same minute of most trading days (see clock.js);
 //  - `news`: real pairs sink right before scheduled news and come back right after it (see clock.js);
 //  - `boomerang`: a real pair comes back after a candle far too big for its chart (see boomerang.js).
+//  - `recoil`: the same at any minute, found by a model that has learnt from every jump since 2021 (see recoil.js).
 // The others have none. On OTC quotes they win as often as a coin does:
 //  - `technical`: the pair whose structure is the clearest on all timeframes, for options from a minute to four hours (see trader.js);
 //  - `turbo`: setups on candles of five seconds, for options of 15 and 30 seconds.
@@ -12,6 +13,7 @@
 import { breakEvenWinRate, isTraded } from '../po/market.js';
 import { PERIODS } from '../quotes/history.js';
 import * as boomerang from './boomerang.js';
+import * as recoil from './recoil.js';
 import { toSeries } from './series.js';
 import { Chart, strongestLevels } from './chart.js';
 import { MOVE_OF_SCENARIO, bestTime, windowOf } from './expiry.js';
@@ -61,16 +63,18 @@ function isEarly({ chance, value, expiry, asset, view }) {
 }
 
 export class Analyst {
-  #feed; #recorder; #returns; #clock; #memory; #experience; #now;
+  #feed; #recorder; #returns; #clock; #memory; #experience; #model; #now;
   #surveys = new Map(); // `${symbol} ${periodS}` -> what its last closed candle shows, see survey()
 
-  constructor({ feed, recorder, returns, clock, memory, experience, now = Date.now }) {
+  /** @param {{ model: object }} options model: of the recoil, see src/knowledge/recoil.js */
+  constructor({ feed, recorder, returns, clock, memory, experience, model, now = Date.now }) {
     this.#feed = feed;
     this.#recorder = recorder;
     this.#returns = returns;
     this.#clock = clock;
     this.#memory = memory;
     this.#experience = experience;
+    this.#model = model;
     this.#now = now;
   }
 
@@ -156,6 +160,29 @@ export class Analyst {
     const chart = boomerang.readChart((await this.#recorder.candles(symbol, boomerang.STEP / 1000, boomerang.CANDLES)).closed);
     const found = boomerang.boomerangAt(chart, chart.n - 1);
     return found?.at === closed ? { ...found, chance: boomerang.chanceOf(found, symbol) } : null;
+  }
+
+  /**
+   * The recoil of this very minute: of all real pairs that have just jumped the one where the way back pays best, the
+   * others in `others`. null when there is none, or when scheduled news is too close.
+   */
+  async recoil() {
+    const now = this.#now(), opens = Math.floor(now / MINUTE), last = recoil.HISTORY - 1, ends = now + recoil.EXPIRY * 1000;
+    if (recoil.isBusy(opens, this.#news().map(release => release / MINUTE))) return null;
+    const pairs = Object.keys(this.#model.pairs), seen = [];
+    for (const asset of this.#feed.active()) {
+      if (asset.otc || !pairs.includes(asset.symbol) || !asset.expiries.includes(recoil.EXPIRY) || !isTraded(asset, now, ends) || this.#recorder.atHand(asset.symbol, PERIODS.m1) < recoil.HISTORY) continue;
+      const candles = await this.#recorder.candles(asset.symbol, PERIODS.m1, recoil.HISTORY).catch(() => null); // a pair whose candles cannot be had is simply left out
+      if (candles) seen.push({ asset, bars: recoil.toBars(candles.closed, this.#model.pairs[asset.symbol], opens - 1) });
+    }
+    const crowd = new Uint8Array(recoil.HISTORY).fill(seen.reduce((sum, { bars }) => sum + recoil.crowdOf(bars)[last], 0)); // only its last minute is asked for
+    const options = seen.flatMap(({ asset, bars }) => {
+      const { side, jump, row } = recoil.readBars(bars, pairs.indexOf(asset.symbol), crowd);
+      if (!jump[last]) return [];
+      const chance = this.#experience.chance('recoil', recoil.chanceOf(row(last), this.#model));
+      return [{ kind: 'recoil', asset, expiry: recoil.EXPIRY, side: -side[last], chance, value: expectedValue(chance, asset.payout), view: { at: opens * MINUTE, chance, ...recoil.jumpOf(row(last)), crowd: crowd[last] - 1 } }];
+    }).sort((a, b) => b.value - a.value);
+    return options.length ? { ...options[0], others: options.slice(1).filter(({ value }) => value > 0).map(({ asset, side, chance }) => ({ asset, side, chance })) } : null;
   }
 
   /** Until when the calendar of news is filled in; null without one. */

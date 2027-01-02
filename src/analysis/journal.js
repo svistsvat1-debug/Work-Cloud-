@@ -103,14 +103,14 @@ export class Journal {
   }
 
   /**
-   * The signals of a kind as rows of doubled stakes: a row ends with its first win, or lost after STAKES losses.
+   * The signals of these kinds together as rows of doubled stakes: a row ends with its first win, or lost after STAKES losses.
    * @returns {{ step: number, won: number, lost: number, profit: number }} step: which stake of a row comes next, from 0;
    *   the others are about the rows that have ended since a moment, profit in first stakes
    */
-  rows(kind, since = this.#now() - 30 * DAY) {
+  rows(kinds, since = this.#now() - 30 * DAY) {
     const sum = { step: 0, won: 0, lost: 0, profit: 0 };
     let row = 0;
-    for (const { closes, payout, result } of this.#sql.exec("SELECT closes, payout, result FROM signals WHERE kind = ? AND result IN ('win', 'loss') ORDER BY closes", kind)) {
+    for (const { closes, payout, result } of this.#sql.exec("SELECT closes, payout, result FROM signals WHERE instr(?, '|' || kind || '|') AND result IN ('win', 'loss') ORDER BY closes", `|${kinds.join('|')}|`)) {
       const won = result === 'win', stake = 2 ** sum.step;
       row += won ? stake * payout / 100 : -stake;
       sum.step = won ? 0 : (sum.step + 1) % STAKES;

@@ -2,6 +2,7 @@
 
 import { breakEven, isProven } from '../analysis/analyst.js';
 import { GRACE as BOOMERANG_GRACE } from '../analysis/boomerang.js';
+import { GRACE as RECOIL_GRACE } from '../analysis/recoil.js';
 import { MOVES as TIMES } from '../analysis/expiry.js';
 import { STAKES } from '../analysis/journal.js';
 import { STEPS } from '../analysis/trader.js';
@@ -55,8 +56,8 @@ export function duration(seconds) {
 const arrow = side => (side > 0 ? '⬆️' : side < 0 ? '⬇️' : '➖');
 const word = side => (side > 0 ? 'ВГОРУ' : 'ВНИЗ');
 /** Kinds of signals with their names in the statistics. */
-export const KINDS = { boomerang: '🪃 Бумеранг', return: '🟢 Повернення OTC', news: '🟢 Біля новин', clock: '🟢 За годинником', technical: '⚪️ Технічні', turbo: '🚀 Турбо' };
-const MARKS = { boomerang: '🪃', return: '🟢', news: '🟢', clock: '🟢', technical: '⚪️', turbo: '🚀' };
+export const KINDS = { boomerang: '🪃 Бумеранг', recoil: '⚡️ Відскок', return: '🟢 Повернення OTC', news: '🟢 Біля новин', clock: '🟢 За годинником', technical: '⚪️ Технічні', turbo: '🚀 Турбо' };
+const MARKS = { boomerang: '🪃', recoil: '⚡️', return: '🟢', news: '🟢', clock: '🟢', technical: '⚪️', turbo: '🚀' };
 const FLAG_VIDEO = 'https://youtu.be/GuTC0hEv7B8';
 const STRONG = 0.6; // a measured advantage below that is small, and the mark says so
 const markOf = ({ kind, chance }) => (MARKS[kind] === '🟢' && chance < STRONG ? '🟡' : MARKS[kind]);
@@ -67,17 +68,19 @@ const often = on => OFTEN[on] ?? 'щодня в будні';
 const capital = text => text[0].toUpperCase() + text.slice(1);
 
 const isEvent = kind => kind === 'clock' || kind === 'news';
+/** How long after the jump an option on its way back is still worth opening. */
+const GRACES = { boomerang: BOOMERANG_GRACE, recoil: RECOIL_GRACE };
 /** Kinds whose option is worth opening only until a certain second. */
-export const hasDeadline = kind => isEvent(kind) || kind === 'boomerang';
+export const hasDeadline = kind => isEvent(kind) || kind in GRACES;
 /** Until when it may still be opened; an event – provided that the option closes at the exact minute. Measured, see docs/SIGNALS.md. */
-const deadline = ({ kind, t, details: { phase, at } }) => (kind === 'boomerang' ? at + BOOMERANG_GRACE : t + (kind === 'clock' ? 20 : phase === 'before' ? 40 : 5) * 1000);
+const deadline = ({ kind, t, details: { phase, at } }) => (kind in GRACES ? at + GRACES[kind] : t + (kind === 'clock' ? 20 : phase === 'before' ? 40 : 5) * 1000);
 export const isOver = (signal, now) => now > deadline(signal);
 
 /** When to open an option that has a deadline. The message is brought up to date once a minute, so it must stay true for the whole of it. */
 function opening(signal, zone, now) {
   const { kind, t } = signal, minutes = Math.round((t - now) / MINUTE), last = exactly(deadline(signal), zone);
   if (isOver(signal, now)) return '⌛️ Час минув, не відкривай';
-  if (kind === 'boomerang' || now >= t) return `⏰ Відкрий зараз, до <b>${last}</b>`;
+  if (kind in GRACES || now >= t) return `⏰ Відкрий зараз, до <b>${last}</b>`;
   return `⏰ Відкрий о <b>${exactly(t, zone)}</b>${minutes ? `, за ${minutes} ${plural(minutes, 'хвилину', 'хвилини', 'хвилин')}` : ''}`;
 }
 
@@ -99,7 +102,7 @@ export const sentText = (signal, asset, { zone }) => `☝️ Найкращий 
 /** Everything that stands behind a signal, for whoever presses «Чому». */
 export function whyText(signal, asset, { zone }) {
   const { kind, side, details } = signal;
-  const reason = { boomerang: boomerangReason, return: returnReason, news: newsReason, clock: clockReason, technical: details.steps ? systemReason : setupsReason, turbo: setupsReason }[kind];
+  const reason = { boomerang: boomerangReason, recoil: recoilReason, return: returnReason, news: newsReason, clock: clockReason, technical: details.steps ? systemReason : setupsReason, turbo: setupsReason }[kind];
   return [
     `🔍 <b>${title(asset)} ${arrow(side)}</b>, ${moment(signal.t, zone, signal.closes)}`, '', ...reason(details, asset, side, zone),
     ...(isEvent(kind) ? ['', ...howToOpen(signal, zone)] : []), '', `💰 Виплата ${signal.payout}%: у нулі від ${percent(breakEven(signal), 1)}, тут ${isProven(kind) ? '' : '≈'}${percent(signal.chance)}${isProven(kind) ? '' : ', лише для демо'}.`,
@@ -123,6 +126,12 @@ const boomerangReason = ({ rule, at, size, row, others }, asset, side, zone) => 
   `${rule === 'hour' ? 'Завелика свічка рівно о цілій годині' : 'Завелика свічка після трьох того самого кольору'}: за 5 хвилин ціна верталась ${BOOMERANG.results[rule][0]} ${among(BOOMERANG.results[rule][0] + BOOMERANG.results[rule][1])} разів (${percent(shareOf(BOOMERANG.results[rule]), 1)}). Шанс у сигналі враховує ще час доби, розмір свічки й пару.`,
   'Хвилина запізнення коштує 1–2%, далі перевага тане.', ...othersLine(others),
   'Як шукати такі свічки самому: «📚 Правила» → «Бумеранг».',
+];
+
+const recoilReason = ({ minutes, size, crowd, others }, asset, side) => [
+  `⚡️ За ${minutes} ${plural(minutes, 'хвилину', 'хвилини', 'хвилин')} пара пішла ${side > 0 ? 'вниз' : 'вгору'} у ${number(size, 1)} раза далі, ніж зазвичай.${crowd ? ` Так само різко рухаються ще ${crowd} ${plural(crowd, 'пара', 'пари', 'пар')}.` : ''} Після такого ривка справжня пара часто трохи вертається, тому ставимо проти.`,
+  'Не кожен ривок вертається, тому шанс рахує модель. Вона вивчила 5,2 мільйона різких рухів 19 пар за 6 років: дивиться на годину й хвилину, пару, розмір ривка, місце ціни за добу та чи рухаються інші пари.',
+  'Перевірка наосліп, 2024–2026: сигнали від 60% – 1397 угод, у плюс 63,3%; на хвилину пізніше – 63,5%. Останній рік слабший: 61,1%.', ...othersLine(others),
 ];
 
 const clockReason = ({ on, wins, losses, freshWins, freshLosses, note, others }, asset, side) => [
@@ -180,7 +189,7 @@ function systemReason(view, asset, side) {
       swept && `на ${swept} зняли стопи ${side > 0 ? 'знизу' : 'зверху'}`),
     step('4️⃣', 'Шлях', 'way', ahead ? `до ${obstacle}${ahead.sort === 'day' ? '' : ` ${ahead.name}`} ${price(asset, ahead.price)} – ${number(ahead.gap, 1)} звичайної свічки M5` : 'попереду перешкод не видно'),
     step('5️⃣', 'Інструменти', 'tools', `${voices.for} за, ${voices.against} проти${agree.length ? `: ${agree.slice(0, TOOLS).map(({ id, frame }) => `${SETUP_RULES[id].name} ${frame}`).join(', ')}` : ''}`),
-    '', timeLine(view),
+    '', timeLine(view, asset),
   ];
 }
 /** What is kept of a technical candidate: all steps of the analysis, but only the weightiest setups. */
@@ -188,12 +197,13 @@ export const planOf = ({ expiry, view: { agree, against, ...view } }) => ({ ...v
 const signedPoints = x => (Math.round(x) < 0 ? `−${Math.abs(Math.round(x))}` : Math.round(x));
 
 /** Why the option lasts as long as it does: what such moves need, and what this pair did in similar places. */
-function timeLine({ time: { frame, periodS, window: { move, room }, past }, expiry }) {
+function timeLine({ time: { frame, periodS, window: { move, room }, past }, expiry }, { otc }) {
   const [from, to] = TIMES[move], after = candles => duration(candles * periodS).replace('хвилина', 'хвилину').replace('година', 'годину');
   return [
     `⏳ <b>Час: ${duration(expiry)}.</b> ${capital(MOVES[move])} зазвичай ${from}–${to} ${plural(to, 'свічка', 'свічки', 'свічок')} ${frame}.`, room !== null && room < 2 && `До сильного рівня – лише ${number(room, 1)} свічки ${frame}, тож довго не чекаю.`,
     past && `У ${past.places} схожих місцях минулого цієї пари в наш бік ціна була: ${past.options.map(({ horizon, wins, losses }) => `через ${after(horizon)} – ${wins} ${among(wins + losses)}`).join(', ')}.`,
     past && past.path.at(-1) > 0 && (past.path[0] < 0 ? 'Там вона спершу трохи відкочувалась.' : 'Там вона йшла в наш бік одразу.'),
+    past && otc && 'На OTC такі збіги випадкові.',
   ].filter(Boolean).join(' ');
 }
 
@@ -229,13 +239,13 @@ const RESULTS = { win: '✅ Плюс', loss: '❌ Мінус', tie: '↩️ По
 
 /** @param {{ chase?: boolean }} options chase: whether the owner doubles lost stakes */
 export function resultText(signal, asset, { chase = false } = {}) {
-  return [`${RESULTS[signal.result]} · ${title(asset)} ${arrow(signal.side)}`, ...(chase && signal.kind === 'boomerang' ? nextStake(signal) : [])].join('\n');
+  return [`${RESULTS[signal.result]} · ${title(asset)} ${arrow(signal.side)}`, ...(chase && signal.kind in GRACES ? nextStake(signal) : [])].join('\n');
 }
 
 function nextStake({ result, details: { step } }) {
   const next = result === 'win' ? 0 : result === 'loss' ? step + 1 : step;
   if (next === STAKES) return [`🛑 Це вже ${STAKES}-й мінус поспіль, далі знову звичайна ставка`];
-  return next ? [`🔁 Наступний Бумеранг – ставка ×${2 ** next}`] : [];
+  return next ? [`🔁 Наступний Бумеранг чи Відскок – ставка ×${2 ** next}`] : [];
 }
 
 const OBSTACLES = { level: side => (side > 0 ? 'опір' : 'підтримку'), day: side => `вчорашній ${side > 0 ? 'максимум' : 'мінімум'}`, round: () => 'круглу ціну' };
@@ -294,7 +304,7 @@ export function planText(plan, { zone, now, minChance, progress }) {
       'Якщо пара повернеться до ринку раніше, її момент зникне. Якщо виплата низька, я спершу почекаю на кращу.');
   }
   if (!plan.length) parts.push('Найближчими днями таких немає. Можна знизити поріг у налаштуваннях.');
-  if (BOOMERANGS_A_WEEK[minChance]) parts.push(`🪃 <b>Бумеранг</b> розкладу не має: ≈${BOOMERANGS_A_WEEK[minChance]} на тиждень, у будні, найчастіше рівно о цілій годині.`);
+  if (JUMPS_A_WEEK[minChance]) parts.push(`🪃 <b>Бумеранг</b> і ⚡️ <b>Відскок</b> розкладу не мають: ≈${JUMPS_A_WEEK[minChance]} на тиждень, у будні, найчастіше біля цілої години.`);
   parts.push('Сигнал прийде сам, коли настане час.');
   return parts.join('\n\n');
 }
@@ -313,7 +323,7 @@ export function absenceText(from, now, zone) {
 /** @param {object} stats Journal.stats() of the kind */
 export const brokenPromiseText = (kind, { wins, losses, expected }) => `⚠️ <b>${KINDS[kind]}</b>: за 30 днів у плюс ${wins} ${among(wins + losses)}, а я обіцяв близько ${Math.round(expected * (wins + losses))}. Випадково так майже не буває: перевага могла зникнути. Поки що бери такі сигнали лише на демо.`;
 
-/** @param {{ stats: Record<string, object>, rows: object, minds: object }} report stats: Journal.stats() for every kind of KINDS; rows: Journal.rows() of the boomerang; minds: Journal.minds() */
+/** @param {{ stats: Record<string, object>, rows: object, minds: object }} report stats: Journal.stats() for every kind of KINDS; rows: Journal.rows() of the boomerang and the recoil; minds: Journal.minds() */
 export function statsText({ stats, rows, minds, open, lessons, health, zone }) {
   const block = (name, { signals, wins, losses, ties, expected, profit }) => (signals ? [
     `${name}: <b>${wins} ${among(wins + losses)}</b> у плюс${wins + losses ? ` (${percent(wins / (wins + losses))})` : ''}${ties ? `, повернень ставки: ${ties}` : ''}`,
@@ -322,8 +332,8 @@ export function statsText({ stats, rows, minds, open, lessons, health, zone }) {
   const result = ([wins, losses]) => `${wins} ${among(wins + losses)}`;
   return [
     '📊 <b>Мої сигнали за 30 днів</b>', '',
-    ...Object.entries(KINDS).flatMap(([kind, name]) => [block(name, stats[kind]), ...(kind === 'boomerang' && rows.won + rows.lost
-      ? [`   ставками 1-2-4: плюсом закрито ${rows.won} ${among(rows.won + rows.lost)} серій, підсумок ${signed(rows.profit)} ставки`] : [])]),
+    ...Object.entries(KINDS).flatMap(([kind, name]) => [block(name, stats[kind]), ...(kind === 'recoil' && rows.won + rows.lost
+      ? [`   Бумеранг і Відскок ставками 1-2-4: плюсом закрито ${rows.won} ${among(rows.won + rows.lost)} серій, підсумок ${signed(rows.profit)} ставки`] : [])]),
     ...Object.entries(minds).map(([name, { with: yes, against: no }]) => `🤖 ${escape(name)}: коли згодна зі мною – ${result(yes)}, коли ні – ${result(no)}`), `⏳ Відкритих: ${open}`, '',
     `За виплати 92% у нулі виходиш від 52,1%. До 50 сигналів відсоток ще нічого не доводить.`, '',
     `🧠 Пам’ять: ${lessons.signals.toLocaleString('uk-UA')} перевірених входів, останній урок – ${lessons.until ? `${date(lessons.until, zone)}, ${clock(lessons.until, zone)}` : 'ще попереду'}.`,
@@ -433,9 +443,9 @@ export function ruleText(id, results) {
 
 const sourceLine = sources => `Джерело: ${sources.map(([name, url]) => (url ? `<a href="${url}">${escape(name)}</a>` : escape(name))).join(', ')}`;
 
-/** How many returns a week every threshold brings, measured on three months of all pairs; and how many boomerangs, on 22 months. */
+/** How many returns a week every threshold brings, measured on three months of all pairs; and how many boomerangs and recoils, in the blind test of 2024-2026. */
 const RETURNS_A_WEEK = { 0.55: 40, 0.58: 26, 0.6: 16, 0.65: 6, 0.7: 3, 0.75: 2 };
-const BOOMERANGS_A_WEEK = { 0.55: 9, 0.58: 8, 0.6: 6, 0.65: 1 };
+const JUMPS_A_WEEK = { 0.55: 59, 0.58: 25, 0.6: 14, 0.65: 3 };
 
 /** `events`: how many events of this week are above the threshold. */
 export function settingsMenu(settings, { now, ai, events }) {
@@ -444,8 +454,8 @@ export function settingsMenu(settings, { now, ai, events }) {
     text: '⚙️ <b>Налаштування</b>\n\nНатисни на рядок, щоб змінити.',
     buttons: [
       [[`🔔 Автосигнали: ${auto ? 'увімкнено' : 'вимкнено'}`, 'set:auto']],
-      [[`🎯 Сильні – від ${percent(minChance)}, ≈${RETURNS_A_WEEK[minChance] + (BOOMERANGS_A_WEEK[minChance] ?? 0) + events} на тиждень`, 'set:minChance']],
-      [[`🔁 Догони в Бумерангу: ${chase ? 'ставки 1-2-4' : 'ставка завжди рівна'}`, 'set:chase']],
+      [[`🎯 Сильні – від ${percent(minChance)}, ≈${RETURNS_A_WEEK[minChance] + (JUMPS_A_WEEK[minChance] ?? 0) + events} на тиждень`, 'set:minChance']],
+      [[`🔁 Догони в Бумерангу й Відскоку: ${chase ? 'ставки 1-2-4' : 'ставка завжди рівна'}`, 'set:chase']],
       [[`💰 Виплата для технічних – від ${minPayout}%`, 'set:minPayout']],
       [[`🌙 Тиша: ${quiet ? `${quiet[0]}:00–${quiet[1]}:00` : 'вимкнено'}`, 'set:quiet']],
       [[`☀️ Ранковий план о 8:00: ${morning ? 'увімкнено' : 'вимкнено'}`, 'set:morning']],
@@ -467,18 +477,16 @@ export const zonesMenu = now => ({
 /** Sent once after an update, see VERSION in bot.js. */
 export const UPDATE = `🆕 <b>Я оновився.</b>
 
-🧭 Аналізую тепер як трейдер, по кроках: картина на D1, H4, H1 → місце на M30, M15 → вхід на M5, M3, M1 → шлях до перешкоди → інструменти. Проходжу так кожну пару й даю ту, де структура найчіткіша. Час рахую лише після цього, зокрема за схожими місцями в минулому пари.
-📈 «Сигнал» тепер дає скальпінг на 1–5 хвилин і завжди відповідає парою.
-🤖 Крім Gemini, графіки окремо дивиться ще одна безплатна AI. Якщо вони згодні зі мною, пара йде першою.
-🔑 Ключі можна змінити самому: ⚙️ Налаштування → 🔑 Ключі.
-🏁 Для новин і годинника є режим «Flag»: точний час закриття. Як його ввімкнути – за кнопкою «🔍 Чому».`;
+⚡️ Новий сильний сигнал для скальпінгу – «Відскок»: справжня пара різко стрибнула, і модель рахує, чи вона вернеться за 5 хвилин. Наосліп на 2024–2026: 1397 угод, у плюс 63%. Разом із «Бумерангом» – близько 14 сигналів на тиждень, у будні.
+⏰ На вхід є хвилина: запізнення в її межах нічого не змінило.
+🔁 Якщо береш догони, серія тепер спільна для обох.`;
 
 export const HELLO = `👋 <b>Я – Торговий бот-сигнальщик.</b> Працюю лише для тебе.
 
 Читаю всі котировки Pocket Option напряму, щохвилини перевіряю кожну пару й кажу коротко: пара, вгору чи вниз, на який час. Чому саме так – за кнопкою «🔍 Чому».
 
 🟢 <b>Сильний</b> – є перевага, виміряна на історії. Приходить сам, у будні.
-🪃 <b>Бумеранг</b> – теж сильний: після завеликої свічки ціна вертається. Тисни одразу.
+🪃 <b>Бумеранг</b> і ⚡️ <b>Відскок</b> – теж сильні: справжня пара різко стрибнула і має трохи вернутись. Тисни одразу.
 🟡 <b>Слабший</b> – та сама перевага, але шанс нижче 60%. Лише за кнопкою.
 ⚪️ <b>Технічний</b> – структура, Smart Money, рівні, свічки, індикатори. На OTC це 50 на 50, тому лише для демо.
 

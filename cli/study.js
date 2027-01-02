@@ -1,12 +1,13 @@
 // Prepares what the bot begins its life with. It learns by itself afterwards, so this is needed only when the setups
 // in src/analysis/setups/ change, or to make the first start of a new bot quicker.
 
-import { existsSync } from 'node:fs';
+import { closeSync, existsSync, openSync, writeSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { chanceOf as boomerangChance, partOf } from '../src/analysis/boomerang.js';
 import { ENTRIES, chanceOf, movesAt, newsChance, newsEvents, shareOf, timesOf } from '../src/analysis/clock.js';
+import { FEATURES, LASTS, crowdOf, emptyBars, readBars } from '../src/analysis/recoil.js';
 import { WALKS } from '../src/analysis/seed.js';
 import { ReturnWatch } from '../src/analysis/returns.js';
 import { toSeries } from '../src/analysis/series.js';
@@ -20,7 +21,7 @@ import { mergeCandles } from '../src/quotes/candles.js';
 import { QuoteFeed } from '../src/quotes/feed.js';
 import { PERIODS, downloadCandles } from '../src/quotes/history.js';
 import { countOf, findBoomerangs, fit, oneByOne, seriesAtOnce, seriesOf } from './boomerangs.js';
-import { ClockCounts, EVERY_DAY, KNOWN, ZONES, timeOf } from './clocks.js';
+import { ClockCounts, EVERY_DAY, KNOWN, ZONES, isOpen, timeOf } from './clocks.js';
 import { openStorage } from './sqlite.js';
 
 const HELP = `Готує дані, з якими бот починає роботу.
@@ -34,7 +35,9 @@ const HELP = `Готує дані, з якими бот починає робо�
   npm run study -- news             як ідуть справжні пари перед новинами з src/knowledge/calendar.js і після них
                                     → src/knowledge/news.js (двадцять хвилин; раз на рік, коли допишеш нові дні)
   npm run study -- boomerang        як часто ціна справжніх пар вертається після завеликої свічки → src/knowledge/boomerang.js
-                                    (за ті самі місяці, що й clock; «boomerang 72» – за 72 місяці, перший раз довго)`;
+                                    (за ті самі місяці, що й clock; «boomerang 72» – за 72 місяці, перший раз довго)
+  npm run study -- recoil 74        усі різкі рухи справжніх пар у числах для моделі «Відскок» → data/study/recoil;
+                                    далі cli/recoil.py вчить на них модель → src/knowledge/recoil.js`;
 
 const DAY = 86_400_000;
 const FOLDER = process.env.STUDY_FOLDER ?? 'data/study';
@@ -55,12 +58,13 @@ const NEWS_DAYS = 5; // of a pair at such news, before anything is said about it
 const NEWS_FEW = 10; // as many days of one kind of news weigh as much as what all other kinds did
 const NEWS_PAIRS = 10; // at most so many of them for one event
 const DAYS = { 0: 'щодня', 1: 'пн', 2: 'вт', 3: 'ср', 4: 'чт', 5: 'пт', paydays: 'дні розрахунків' };
+const FROZEN = ['EURAUD', 'EURCAD']; // the broker lists them, but in the history their prices stand still most of the time
 const STILL = 30 * DAY; // a pair without a move for so long is frozen: the broker lists it, but its price stands still
 /** Row of a file: 5 x Int32 = [time, o, h, l, c]: the time in minutes, for shorter candles in fives of seconds, the prices multiplied by 10^digits. */
 const fileOf = (source, symbol, block) => `${FOLDER}/${source}/${encodeURIComponent(symbol)}.${block}.bin`;
 const unitOf = source => (SOURCES[source].periodS < 60 ? 5000 : 60_000);
 
-const commands = { walks: saveWalks, download, setups: measure, clock: studyClock, news: studyNews, boomerang: studyBoomerang };
+const commands = { walks: saveWalks, download, setups: measure, clock: studyClock, news: studyNews, boomerang: studyBoomerang, recoil: saveJumps };
 const command = isMainThread ? commands[process.argv[2]] : count;
 if (command) await command(); else console.log(HELP);
 process.exit(0);
@@ -266,6 +270,37 @@ async function studyBoomerang() {
 // bigger than necessary it was, the pair. results, series: wins and losses between 08:00 and 20:45 UTC, for the texts;
 // series: of the first, second, … option of a row of doubled stakes, each on the next boomerang or on the same pair at once.
 export const BOOMERANG = {\n  from: ${from},\n  until: ${until},\n${block('rules', measured.rules)}\n${block('pairs', measured.pairs)}\n${block('results', results)}\n${block('series', series)}\n};\n`);
+}
+
+/**
+ * Every jump of the real pairs as the bot would have seen it, for cli/recoil.py. Files: `x` – Float32, a row of FEATURES
+ * for every jump; `y` – Int8, how an option against the move ended, opened at once and a minute late; `t` – Int32, the minute it opens.
+ */
+async function saveJumps() {
+  const { pairs, blocks, from, until, releases } = await realMinutes(Number(process.argv[3] ?? CLOCK_BLOCKS));
+  const symbols = pairs.map(({ symbol }) => symbol).filter(symbol => !FROZEN.includes(symbol)), start = Math.floor(from / DAY) * 1440, n = until / 60_000 - start;
+  const busy = new Uint8Array(n + 10), crowd = new Uint8Array(n), all = [];
+  for (const t of releases) for (let minute = -7; minute <= 2; minute++) busy[t / 60_000 - start + minute] = 1;
+  for (const symbol of symbols) {
+    const rows = await joinRows(symbol, blocks), bars = emptyBars(n, start), { o, h, l, c, real } = bars;
+    for (let i = 0, k = 0, last = rows[1]; i < n; i++) {
+      if (rows[k] === start + i) { [o[i], h[i], l[i], c[i]] = [rows[k + 1], rows[k + 2], rows[k + 3], last = rows[k + 4]]; real[i] = h[i] > l[i] ? 1 : 0; k += 5; } else o[i] = h[i] = l[i] = c[i] = last;
+    }
+    all.push(bars);
+    crowdOf(bars).forEach((jumps, i) => { crowd[i] += jumps; });
+  }
+  const files = Object.fromEntries(['x', 'y', 't'].map(name => [name, openSync(`${FOLDER}/recoil.${name}`, 'w')]));
+  for (const [pair, symbol] of symbols.entries()) {
+    const { side, jump, row } = readBars(all[pair], pair, crowd), { o, c } = all[pair], found = [];
+    for (let i = 9000; i < n - LASTS - 1; i++) if (jump[i] && !busy[i] && isOpen(symbol, start + i + 1, LASTS)) found.push(i);
+    writeSync(files.x, new Float32Array(found.flatMap(row)));
+    writeSync(files.y, new Int8Array(found.flatMap(i => [0, 1].map(late => -side[i] * Math.sign(c[i + LASTS + late] - o[i + 1 + late])))));
+    writeSync(files.t, new Int32Array(found.map(i => start + i + 1)));
+    console.log(`${symbol}: ${found.length}`);
+    all[pair] = null;
+  }
+  Object.values(files).forEach(closeSync);
+  await save(`${FOLDER}/recoil.json`, JSON.stringify({ features: FEATURES, pairs: symbols, digits: symbols.map(symbol => pairs.find(pair => pair.symbol === symbol).digits), from, until }));
 }
 
 /** All candles of a minute of one pair, the oldest first. */

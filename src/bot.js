@@ -14,6 +14,7 @@ import { ReturnWatch } from './analysis/returns.js';
 import { WALKS } from './analysis/seed.js';
 import { Teacher } from './analysis/teacher.js';
 import { MEASURED } from './knowledge/measured.js';
+import { RECOIL } from './knowledge/recoil.js';
 import { Archive } from './quotes/archive.js';
 import { QuoteFeed } from './quotes/feed.js';
 import { Recorder } from './quotes/recorder.js';
@@ -25,6 +26,7 @@ const DAY = 86_400_000;
 export class Bot {
   feed; recorder; archive; returns; clock; journal; memory; experience; analyst;
   #teacher; #telegram; #advisor;
+  #checked = false; // whether the minds have been asked since the start
   #talk = null; // the Telegram side; null without a token
 
   /**
@@ -35,8 +37,9 @@ export class Bot {
    * @param {() => string | null} [options.keysLink] makes a new link to the page where the owner pastes the keys
    * @param {Record<string, number[]>} [options.walks] see src/analysis/seed.js
    * @param {{ clock?: object, news?: object, releases?: object }} [options.timetable] in place of what ClockWatch knows from src/knowledge/
+   * @param {{ pairs: object, trees: any[] }} [options.recoil] the model of src/knowledge/recoil.js
    */
-  constructor({ sql, openSocket, secrets = {}, ai, keysLink, walks = WALKS, measured = MEASURED, timetable = {}, onAssets = () => {}, onTicks, fetch = globalThis.fetch, now = Date.now, log = () => {} }) {
+  constructor({ sql, openSocket, secrets = {}, ai, keysLink, walks = WALKS, measured = MEASURED, timetable = {}, recoil = RECOIL, onAssets = () => {}, onTicks, fetch = globalThis.fetch, now = Date.now, log = () => {} }) {
     const common = { now, log };
     this.archive = new Archive(sql);
     this.feed = new QuoteFeed({ ...common, openSocket, onTicks, onAssets: assets => { this.recorder.savePayouts(assets); onAssets(assets); } });
@@ -46,7 +49,7 @@ export class Bot {
     this.experience = new Experience({ memory: this.memory, past: () => this.journal.last(1000) });
     this.returns = new ReturnWatch({ ...common, sql, feed: this.feed, recorder: this.recorder, seed: walks });
     this.clock = new ClockWatch({ sql, feed: this.feed, now, ...timetable });
-    this.analyst = new Analyst({ feed: this.feed, recorder: this.recorder, returns: this.returns, clock: this.clock, memory: this.memory, experience: this.experience, now });
+    this.analyst = new Analyst({ feed: this.feed, recorder: this.recorder, returns: this.returns, clock: this.clock, memory: this.memory, experience: this.experience, model: recoil, now });
     this.#teacher = new Teacher({ ...common, feed: this.feed, recorder: this.recorder, memory: this.memory });
     this.#advisor = new Advisor([
       gemini({ key: secrets.GEMINI_API_KEY?.trim(), fetch }), byKey({ key: secrets.DEEPSEEK_API_KEY?.trim(), fetch }), openModels({ ai, spent: this.#neurons(now) }),
@@ -86,6 +89,7 @@ export class Bot {
       return spent + await this.clock.catchUp(limit - spent);
     });
     await this.#talk?.loaded();
+    if (this.#talk && !this.#checked) { this.#checked = true; await this.#advisor.check(); }
     if (this.#talk) await this.analyst.prepare(this.#talk.settings.minPayout);
     await this.#teacher.step();
   }
@@ -94,7 +98,7 @@ export class Bot {
   problems() {
     return {
       telegram: this.#talk ? this.#telegram.problem : 'ще немає токена',
-      ai: this.#advisor.on ? this.#advisor.problem : 'ще немає ключа',
+      ai: this.#advisor.on ? this.#advisor.problem : 'ще немає ключа', minds: this.#advisor.state,
     };
   }
 

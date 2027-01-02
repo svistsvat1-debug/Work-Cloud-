@@ -72,6 +72,14 @@ export class Advisor {
     return minds.length && minds.every(({ problem }) => problem) ? minds[0].problem : null;
   }
 
+  /** How every mind is, for the page of the bot: { name, model, problem }. */
+  get state() { return this.#minds.filter(({ on }) => on).map(({ name, usage: { model }, problem }) => ({ name, model, problem })); }
+
+  /** One word from every mind, so that it is known from the start which of them work. */
+  async check() {
+    await Promise.all(this.#minds.filter(({ on }) => on).map(mind => mind.ask({ system: 'Відповідай одним словом.', prompt: 'Напиши: готово', timeoutMs: 20_000 }).catch(() => {})));
+  }
+
   /**
    * Every mind looks at the same pairs by itself and at the same time.
    * @param {{ side: 1 | -1, sight: object }[]} candidates sight: see Analyst.sight(); the side is never told to the minds

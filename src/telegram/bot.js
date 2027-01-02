@@ -15,6 +15,7 @@ const MINUTE = 60_000;
 const DAY = 86_400_000;
 const WORTH = 0.02; // a strong signal is offered from an average profit of 2% of the stake; less is not worth the risk
 const EVENTS = ['clock', 'news']; // kinds of signals whose minute is known in advance
+const URGENT = ['boomerang', 'recoil']; // found the moment they are due: a real pair has jumped and comes back. Doubled stakes go on from one of them to the next
 const AHEAD = [2 * MINUTE, 5.5 * MINUTE]; // they are announced that long before it: time to open the terminal
 const SOON = 20 * MINUTE; // an event so near is a better answer than a technical signal
 const SILENT_AFTER = 15 * MINUTE; // quotes, or the whole bot, may be missing that long before the owner is told
@@ -49,8 +50,8 @@ const DESCRIPTIONS = [
   ['signal', 'Найкращий сигнал зараз'], ['turbo', 'Угода на 15–30 секунд'], ['scalp', 'Угода на 1–5 хвилин'], ['short', 'Угода на 5–30 хвилин'], ['long', 'Угода від 45 хвилин до 4 годин'],
   ['plan', 'Найближчі сильні моменти'], ['stats', 'Чесна статистика сигналів'], ['pairs', 'Пари й виплати'], ['rules', 'База знань'], ['settings', 'Налаштування'],
 ];
-const VERSION = 4; // of the keyboard, the commands and say.UPDATE: when it grows, the owner gets the new ones
-const CHARTS = { return: PERIODS.h1, boomerang: PERIODS.m3, clock: PERIODS.m1, news: PERIODS.m1 }; // the other signals are shown on the chart where they were found
+const VERSION = 5; // of the keyboard, the commands and say.UPDATE: when it grows, the owner gets the new ones
+const CHARTS = { return: PERIODS.h1, boomerang: PERIODS.m3, recoil: PERIODS.m1, clock: PERIODS.m1, news: PERIODS.m1 }; // the other signals are shown on the chart where they were found
 const ABOVE = { [PERIODS.m1]: PERIODS.m5, [PERIODS.m5]: PERIODS.m15, [PERIODS.m15]: PERIODS.h1 }; // a technical one on the chart above the one its time is counted by: there the structure is seen
 const AFTERWARDS = 15; // candles after the end of an option on its picture
 /** Buttons under a signal; whoever has asked for it can ask for another one. */
@@ -94,7 +95,7 @@ export class SignalBot {
     const settled = await this.#journal.settle();
     for (const signal of settled) this.#experience.learn(signal);
     if (!this.#owner) return;
-    if (this.#settings.auto) await this.#tellBoomerang();
+    if (this.#settings.auto) await this.#tellUrgent();
     await this.#countDown([...settled, ...this.#journal.open()]);
     await this.#introduce();
     await this.#admitAbsence();
@@ -170,22 +171,23 @@ export class SignalBot {
   }
 
   /** Its option has to be opened within a minute, so it goes out before everything else. */
-  async #tellBoomerang() {
-    const found = await this.#freshBoomerang();
-    if (!found || found.chance < this.#settings.minChance) return;
+  async #tellUrgent() {
+    const found = await this.#freshUrgent(this.#settings.minChance);
+    if (!found) return;
     const signal = this.#writeDown(found);
     const message = await this.#tell(say.signalText(signal, found.asset, { ...this.#settings, now: this.#now() }), { silent: this.#isQuiet(), buttons: buttonsOf(signal) });
     this.#journal.note(signal.id, { message });
   }
 
-  /** One at a time: while there is an open option on a boomerang, no other is given, otherwise the stakes could not follow each other. */
-  async #freshBoomerang() {
-    if (this.#openBoomerang()) return null;
-    const found = await this.#analyst.boomerang();
-    return found?.value >= WORTH ? found : null;
+  /** One at a time: while there is an open option on one of them, no other is given, otherwise the stakes could not follow each other. */
+  async #freshUrgent(minChance = 0) {
+    if (this.#openUrgent()) return null;
+    const found = [];
+    for (const kind of URGENT) found.push(await this.#analyst[kind]().catch(error => this.#log(`${kind}: ${error.message}`)));
+    return found.filter(one => one?.chance >= minChance && one.value >= WORTH).sort((a, b) => b.value - a.value)[0] ?? null;
   }
 
-  #openBoomerang() { return this.#journal.open().find(({ kind }) => kind === 'boomerang'); }
+  #openUrgent() { return this.#journal.open().find(({ kind }) => URGENT.includes(kind)); }
 
   /** Events are announced a few minutes early, with the exact time to open the option. */
   async #tellEvents() {
@@ -377,7 +379,7 @@ export class SignalBot {
       const pairs = this.#analyst.ready(this.#settings.minPayout).length, early = !this.#analyst.ready().length;
       const search = early ? '⏳ Я щойно запустився й завантажую свічки. Сигнал пришлю сам – за хвилину чи дві.' : `🔎 Перевіряю ${pairs} ${say.plural(pairs, 'пару', 'пари', 'пар')} ${mode === 'turbo' ? 'на 5-секундних свічках' : 'від D1 до M1'}…`;
       if (message) await this.#telegram.edit(chat, message, search); else message = await this.#telegram.send(chat, search);
-      const sent = mode === 'signal' && this.#openBoomerang();
+      const sent = mode === 'signal' && this.#openUrgent();
       if (sent && !say.isOver(sent, this.#now())) return await this.#telegram.edit(chat, message, say.sentText(sent, this.#asset(sent), this.#settings));
       candidate = await this.#findStrong(mode) ?? (early ? null : await this.#findSetup(mode));
       if (!candidate) {
@@ -415,11 +417,11 @@ export class SignalBot {
     return { asset: this.#asset(signal), periodS, until: closes + AFTERWARDS * periodS * 1000, ...(price && { side, expiry: (closes - t) / 1000, entry: price, opened: t, ...(target && { target, real }) }) };
   }
 
-  /** A boomerang of this minute, an event that is about to come or a return that is due: for whoever asks, a small advantage is better than none. */
+  /** A jump of this minute, an event that is about to come or a return that is due: for whoever asks, a small advantage is better than none. */
   async #findStrong(mode) {
     const { from, to } = MODES[mode], fits = ({ expiry }) => mode === 'signal' || (expiry >= from && expiry <= to);
-    const boomerang = await this.#freshBoomerang();
-    if (boomerang && fits(boomerang)) return boomerang;
+    const urgent = await this.#freshUrgent();
+    if (urgent && fits(urgent)) return urgent;
     const [event] = this.#nextEvents(MINUTE, SOON, 0).filter(fits).sort((a, b) => b.value - a.value);
     return event ?? this.#findReturn(fits);
   }
@@ -466,9 +468,10 @@ export class SignalBot {
     const { kind, view } = candidate;
     const others = candidate.others?.map(other => ({ name: other.asset.name, side: other.side, chance: other.chance }));
     if (EVENTS.includes(kind)) return this.#journal.add({ ...candidate, details: { ...view, others, ...extra } });
+    const urgent = () => ({ ...view, others, step: this.#journal.rows(URGENT).step });
     const details = {
       return: () => ({ chance: view.chance, last: view.last, until: view.until, back: view.back, target: view.target, real: view.real, price: view.price, early: candidate.early }),
-      boomerang: () => ({ ...view, others, step: this.#journal.rows(kind).step }),
+      boomerang: urgent, recoil: urgent,
       technical: () => ({ ...say.planOf(candidate), minds: candidate.minds }),
     }[kind]?.() ?? { trends: view.trends, agree: view.agree, against: view.against };
     return this.#journal.add({ ...candidate, at: this.#now() + RESERVE, details: { ...details, ...extra } });
@@ -503,7 +506,7 @@ export class SignalBot {
       })),
       'відкриті сигнали': this.#journal.open().map(signal => ({ пара: this.#asset(signal).name, напрямок: signal.side > 0 ? 'вгору' : 'вниз', 'ціна входу': signal.price, закриття: say.clock(signal.closes, zone) })),
       'статистика повернень': this.#journal.stats('return'), 'статистика рухів за годинником': this.#journal.stats('clock'),
-      'статистика угод біля новин': this.#journal.stats('news'), 'статистика «Бумерангу»': this.#journal.stats('boomerang'), 'статистика технічних': this.#journal.stats('technical'), 'статистика турбо': this.#journal.stats('turbo'),
+      'статистика угод біля новин': this.#journal.stats('news'), 'статистика «Бумерангу»': this.#journal.stats('boomerang'), 'статистика «Відскоку»': this.#journal.stats('recoil'), 'статистика технічних': this.#journal.stats('technical'), 'статистика турбо': this.#journal.stats('turbo'),
     };
     const answer = await this.#advisor.answer(text, context).catch(error => `Зараз не можу відповісти: ${error.message}`);
     await this.#telegram.edit(chat, message, `🤖 ${escape(answer)}`);
@@ -519,7 +522,7 @@ export class SignalBot {
 
   #stats() {
     return say.statsText({
-      stats: Object.fromEntries(Object.keys(say.KINDS).map(kind => [kind, this.#journal.stats(kind)])), rows: this.#journal.rows('boomerang'), minds: this.#journal.minds(), open: this.#journal.open().length,
+      stats: Object.fromEntries(Object.keys(say.KINDS).map(kind => [kind, this.#journal.stats(kind)])), rows: this.#journal.rows(URGENT), minds: this.#journal.minds(), open: this.#journal.open().length,
       lessons: this.#lessons(), health: this.#returns.health(), zone: this.#settings.zone,
     });
   }
